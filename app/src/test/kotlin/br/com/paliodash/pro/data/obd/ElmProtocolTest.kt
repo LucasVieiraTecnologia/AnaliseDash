@@ -1,0 +1,277 @@
+package br.com.paliodash.pro.data.obd
+
+import br.com.paliodash.pro.domain.BluetoothKind
+import br.com.paliodash.pro.domain.MonitorState
+import br.com.paliodash.pro.domain.Signal
+import br.com.paliodash.pro.domain.Stage
+import br.com.paliodash.pro.domain.Telemetry
+import br.com.paliodash.pro.domain.TelemetryRepository
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ElmProtocolTest {
+    @Test fun continuousZeroRpmStopsEvenWhenSpeedIsUnsupported() {
+        val timer = EngineOffTimer(speedSupported = false)
+        for (now in 0L until 120_000L step 2_000L) {
+            assertFalse(timer.observe(now, rpm = 0.0, speed = null))
+        }
+        assertTrue(timer.observe(120_000L, rpm = 0.0, speed = null))
+    }
+
+    @Test fun continuousZeroRpmAndSpeedStopTheSession() {
+        val timer = EngineOffTimer(speedSupported = true)
+        for (now in 0L until 120_000L step 2_000L) {
+            assertFalse(timer.observe(now, rpm = 0.0, speed = 0.0))
+        }
+        assertTrue(timer.observe(120_000L, rpm = 0.0, speed = 0.0))
+    }
+
+    @Test fun movementMissingReadingsAndEngineRestartInterruptTheIdleTimer() {
+        val interruptions = listOf(0.0 to 30.0, 0.0 to null, null to 0.0, 850.0 to 0.0)
+        for ((rpm, speed) in interruptions) {
+            val timer = EngineOffTimer(speedSupported = true)
+            for (now in 0L until 118_000L step 2_000L) {
+                assertFalse(timer.observe(now, rpm = 0.0, speed = 0.0))
+            }
+            assertFalse(timer.observe(118_000, rpm = rpm, speed = speed))
+            assertFalse(timer.observe(120_000, rpm = 0.0, speed = 0.0))
+        }
+    }
+
+    @Test fun aGapInRpmRestartsTheIdleTimer() {
+        val timer = EngineOffTimer(speedSupported = false)
+        for (now in 0L until 118_000L step 2_000L) {
+            assertFalse(timer.observe(now, rpm = 0.0, speed = null))
+        }
+        assertFalse(timer.observe(124_000, rpm = 0.0, speed = null))
+    }
+
+    @Test fun milAndReadinessUseTheSameValidObdReply() {
+        val reply = ElmParser.parse("0101", "41 01 81 17 03 01")
+        assertEquals(1.0, ElmParser.decode(Signal.MIL, reply))
+        assertEquals("3 de 5 concluídos", ElmParser.readiness(reply))
+        assertNull(ElmParser.readiness(ElmParser.parse("0101", "41 01 81")))
+    }
+
+    @Test
+    fun decodesMode01AndVoltageWithoutConfusingTheSources() {
+        fun check(signal: Signal, frame: String, expected: Double) {
+            val reply = ElmParser.parse(signal.elmCommand(), frame)
+            assertEquals(expected, ElmParser.decode(signal, reply) ?: Double.NaN, 0.0001)
+        }
+        check(Signal.ECT, "0105\rSEARCHING...\n41 05 7D\r", 85.0)
+        check(Signal.RPM, "0: 41 0C 1A F8", 1_726.0)
+        check(Signal.SPEED, "410D4B", 75.0)
+        check(Signal.MAP, "410B26", 38.0)
+        check(Signal.IAT, "410F3C", 20.0)
+        check(Signal.LOAD, "4104FF", 100.0)
+        check(Signal.TPS, "411180", 128 * 100.0 / 255)
+        check(Signal.ADVANCE, "410E96", 11.0)
+        check(Signal.STFT, "410680", 0.0)
+        check(Signal.LTFT, "410740", -50.0)
+        check(Signal.ECU_VOLTAGE, "414236B0", 14.0)
+        check(Signal.ADAPTER_VOLTAGE, "ATRV\r13,82v", 13.82)
+        assertNull(ElmParser.decode(Signal.ECT, ElmParser.parse("0105", "410C1212")))
+        assertNull(ElmParser.decode(Signal.ECT, ElmParser.parse("0105", "4105")))
+        assertNull(ElmParser.decode(Signal.ECU_VOLTAGE, ElmParser.parse("0142", "13.82V")))
+    }
+
+    @Test
+    fun readsPidBitmapAndRecognizesAdapterErrors() {
+        val encoded = ElmParser.parse("0100", "BUS INIT: OK\r410089100001")
+        assertEquals(setOf(0x01, 0x05, 0x08, 0x0C, 0x20), ElmParser.supportedPids(encoded, 0))
+        assertNull(ElmParser.supportedPids(ElmParser.parse("0100", "41 00 89"), 0))
+        val faults = mapOf(
+            "NO DATA" to ElmFault.NO_DATA,
+            "STOPPED" to ElmFault.STOPPED,
+            "UNABLE TO CONNECT" to ElmFault.UNABLE_TO_CONNECT,
+            "BUS INIT: ...ERROR" to ElmFault.INIT_FAILED,
+            "BUS ERROR" to ElmFault.BUS_ERROR,
+            "BUFFER FULL" to ElmFault.BUFFER_FULL,
+            "<DATA ERROR" to ElmFault.DATA_ERROR,
+            "LV RESET" to ElmFault.LOW_VOLTAGE_RESET,
+            "?" to ElmFault.UNKNOWN_COMMAND,
+        )
+        faults.forEach { (text, result) ->
+            assertEquals(result, ElmParser.parse("0105", text).fault)
+        }
+    }
+
+    @Test
+    fun serializesCommandsAndReassemblesFragmentedPrompts() = runBlocking {
+        val link = TestLink()
+        val session = ElmSession(link, commandGapMs = 0)
+        val first = async(start = CoroutineStart.UNDISPATCHED) { session.command("0105", 2_000) }
+        assertEquals("0105\r", link.sent.receive())
+        val second = async(start = CoroutineStart.UNDISPATCHED) { session.command("010C", 2_000) }
+        assertNull(link.sent.tryReceive().getOrNull())
+        link.reply("0105\r41", "05", "7D\r", ">\r")
+        assertEquals(85.0, ElmParser.decode(Signal.ECT, first.await()) ?: Double.NaN, 0.001)
+        assertEquals("010C\r", link.sent.receive())
+        link.reply("410C1AF8>")
+        assertEquals(1_726.0, ElmParser.decode(Signal.RPM, second.await()) ?: Double.NaN, 0.001)
+    }
+
+    @Test
+    fun timeoutPoisonsTheStreamEvenIfThePromptArrivesLater() = runBlocking {
+        val link = TestLink()
+        val session = ElmSession(link)
+        val failure = runCatching { session.command("0105", 35) }.exceptionOrNull()
+        assertTrue(failure is ElmTimeout)
+        assertEquals("0105\r", link.sent.receive())
+        link.reply("41057D>")
+        val retry = runCatching { session.command("010C", 200) }.exceptionOrNull()
+        assertTrue(retry is IllegalStateException)
+        assertNull(link.sent.tryReceive().getOrNull())
+    }
+
+    @Test
+    fun blocksWritingAndInjectedCommandsBeforeTheyReachBluetooth() = runBlocking {
+        val link = TestLink()
+        val session = ElmSession(link, commandGapMs = 0)
+        for (command in listOf("04", "0800", "1101", "3B", "ATSH7E0", "ATSP5", "", "0105\r04", "01050", "0105\n")) {
+            val failure = runCatching { session.command(command, 250) }.exceptionOrNull()
+            assertTrue(command, failure is IllegalArgumentException)
+            assertNull(link.sent.tryReceive().getOrNull())
+        }
+        val read = async { session.command("0105", 2_000) }
+        link.expectAndReply("0105", "41057D")
+        assertEquals(85.0, ElmParser.decode(Signal.ECT, read.await()))
+    }
+
+    @Test
+    fun waitsAfterPromptBeforeSendingTheNextCommand() = runBlocking {
+        val link = TestLink()
+        val session = ElmSession(link, commandGapMs = 250)
+        val first = async { session.command("0105", 2_000) }
+        link.expectAndReply("0105", "41057D")
+        first.await()
+        val second = async(start = CoroutineStart.UNDISPATCHED) { session.command("010C", 2_000) }
+        assertNull(withTimeoutOrNull(50) { link.sent.receive() })
+        link.expectAndReply("010C", "410C1AF8")
+        second.await()
+        Unit
+    }
+
+    @Test
+    fun stopsTheSessionOnBusErrorLowVoltageOrBufferSaturation() = runBlocking {
+        for (reply in listOf("BUS ERROR", "CAN ERROR", "LV RESET", "BUFFER FULL")) {
+            val link = TestLink()
+            val session = ElmSession(link, commandGapMs = 0)
+            val read = async { runCatching { session.command("0105", 2_000) } }
+            link.expectAndReply("0105", "$reply\r41057D")
+            assertTrue(reply, read.await().exceptionOrNull() is ObdConnectionStopped)
+            assertTrue(runCatching { session.command("010C", 200) }.exceptionOrNull() is IllegalStateException)
+            assertNull(link.sent.tryReceive().getOrNull())
+        }
+    }
+
+    @Test
+    fun triesAutomaticThenKwpOnlyAfterACompleteEcuFailure() = runBlocking {
+        val link = TestLink()
+        val init = async { ElmInitialization.negotiate(ElmSession(link, commandGapMs = 0), forceKwp = false) }
+        link.replyInitialization()
+        link.expectAndReply("ATTP0", "OK")
+        link.expectAndReply("0100", "UNABLE TO CONNECT")
+        link.expectAndReply("ATPC", "OK")
+        link.expectAndReply("ATTP5", "OK")
+        link.expectAndReply("0100", "410008100000")
+        link.expectAndReply("ATDPN", "5")
+        link.expectAndReply("ATSW00", "OK")
+        val result = init.await()
+        assertEquals(Protocol.KWP_FAST, result.protocol)
+        assertTrue(result.support.accepts(Signal.ECT))
+        assertTrue(result.support.accepts(Signal.RPM))
+        assertFalse(result.support.accepts(Signal.ECU_VOLTAGE))
+    }
+
+    @Test
+    fun stopsNegotiationWhenAutoReportsAnActiveBusError() = runBlocking {
+        val link = TestLink()
+        val init = async { runCatching { ElmInitialization.negotiate(ElmSession(link, 0), forceKwp = false) } }
+        link.replyInitialization()
+        link.expectAndReply("ATTP0", "OK")
+        link.expectAndReply("0100", "BUS ERROR")
+        assertTrue(init.await().exceptionOrNull() is ObdConnectionStopped)
+        assertNull(link.sent.tryReceive().getOrNull())
+    }
+
+    @Test
+    fun monitorsOnlyProvenSignalsWhenTheEcuOmitsItsBitmap() = runBlocking {
+        val link = TestLink()
+        val init = async { ElmInitialization.negotiate(ElmSession(link, 0), forceKwp = false) }
+        link.replyInitialization()
+        link.expectAndReply("ATTP0", "OK")
+        link.expectAndReply("0100", "NO DATA")
+        link.expectAndReply("ATDPN", "A6")
+        link.expectAndReply("010C", "410C1AF8")
+        link.expectAndReply("010D", "NO DATA")
+        link.expectAndReply("0105", "41057D")
+        val support = init.await().support
+        assertEquals(setOf(Signal.ECT, Signal.RPM, Signal.ADAPTER_VOLTAGE), Signal.entries.filter(support::accepts).toSet())
+        assertTrue(support.advertised.isEmpty())
+    }
+
+    @Test
+    fun distinguishesAnEmptyCodeListFromAnUnavailableResponse() {
+        assertEquals(emptySet<String>(), storedCodes(ElmParser.parse("03", "43")))
+        assertEquals(emptySet<String>(), storedCodes(ElmParser.parse("03", "43 00")))
+        assertEquals(emptySet<String>(), storedCodes(ElmParser.parse("07", "47 00"), "47"))
+        assertNull(storedCodes(ElmParser.parse("03", "NO DATA")))
+    }
+
+    @Test
+    fun simulatorReachesBothHeatThresholdsAndHasNoKmPerLiterWhileStationary() {
+        val simulator = Simulator(0)
+        assertNull(simulator.sample(0, null).simulatedConsumption?.kilometersPerLiter)
+        assertTrue((simulator.sample(16_000, null).simulatedConsumption?.kilometersPerLiter ?: 0.0) > 0)
+        val attention = simulator.sample(2_000, 0).freshValue(Signal.ECT, 2_000) ?: 0.0
+        val critical = simulator.sample(5_000, 0).freshValue(Signal.ECT, 5_000) ?: 0.0
+        assertTrue(attention in 100.0..<105.0)
+        assertTrue(critical >= 105.0)
+    }
+
+    @Test
+    fun closingOldSessionDoesNotClearNewSimulation() {
+        val state = TelemetryRepository()
+        val live = state.begin(MonitorState(stage = Stage.LIVE))
+        state.begin(MonitorState(stage = Stage.SIMULATION))
+        state.publishTelemetry(live, Telemetry(readings = Simulator(0).sample(0, null).readings))
+        state.end(live)
+        assertEquals(Stage.SIMULATION, state.state.value.stage)
+        assertTrue(state.state.value.telemetry.readings.isEmpty())
+    }
+
+    private class TestLink : ElmLink {
+        override val kind = BluetoothKind.BLE
+        val sent = Channel<String>(Channel.UNLIMITED)
+        private val received = Channel<ByteArray>(Channel.UNLIMITED)
+        override suspend fun write(bytes: ByteArray) = sent.send(bytes.toString(Charsets.US_ASCII))
+        override suspend fun read(): ByteArray = received.receive()
+        override fun close() {
+            sent.close()
+            received.close()
+        }
+        fun reply(vararg chunks: String) {
+            chunks.forEach { check(received.trySend(it.toByteArray(Charsets.US_ASCII)).isSuccess) }
+        }
+        suspend fun expectAndReply(command: String, response: String) {
+            assertEquals("$command\r", sent.receive())
+            reply("$response\r>")
+        }
+        suspend fun replyInitialization() {
+            expectAndReply("ATZ", "ELM327 v2.3")
+            for (command in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATM0", "ATAT1")) {
+                expectAndReply(command, "OK")
+            }
+        }
+    }
+}

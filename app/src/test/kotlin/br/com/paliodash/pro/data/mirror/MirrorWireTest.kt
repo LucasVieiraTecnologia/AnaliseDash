@@ -1,0 +1,60 @@
+package br.com.paliodash.pro.data.mirror
+
+import br.com.paliodash.pro.data.ai.diagnosticJson
+import br.com.paliodash.pro.domain.*
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.security.GeneralSecurityException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import org.junit.Assert.*
+import org.junit.Test
+
+class MirrorWireTest {
+    private val key = ByteArray(16) { it.toByte() }
+    private fun exchange(data: String, clientKey: ByteArray = key): String {
+        val host = InetAddress.getLoopbackAddress()
+        return ServerSocket(0,1,host).use { server ->
+            server.soTimeout = 2500
+            val task = FutureTask<Unit> {
+                server.accept().use { MirrorWire.reply(it,key) { data } }
+            }
+            Thread(task).start()
+            try { MirrorWire.read(host,server.localPort,clientKey) }
+            finally { task.get(3,TimeUnit.SECONDS) }
+        }
+    }
+
+    @Test fun encryptedEcoRoundTrip() {
+        val source = VehicleHealth(reason="Tensão e rotação",speed=HealthReading(78.0,1,"ECU"),
+            eco=EcoSnapshot.from(TripSample(78.0,6.0),TripTotals(17.0,1.4,17.0,1.4),5.89))
+            .forMirror(Stage.LIVE,120)
+        val json = diagnosticJson.encodeToString(VehicleHealth.serializer(),source)
+        assertEquals(source,diagnosticJson.decodeFromString(VehicleHealth.serializer(),exchange(json)))
+    }
+    @Test(expected=GeneralSecurityException::class)
+    fun rejectsDifferentKey() { exchange("test",ByteArray(16)) }
+    @Test fun olderFormat() {
+        val old = exchange("""{"reason":"Galaxy","level":"LIMITED"}""")
+        val result = diagnosticJson.decodeFromString(VehicleHealth.serializer(),old)
+        assertNull(result.eco)
+        assertEquals("Galaxy",result.reason)
+    }
+    @Test fun radarSameTransport() {
+        val radar = RadarMirrorReading(true,44,"abc",150)
+        val encoded = diagnosticJson.encodeToString(RadarMirrorReading.serializer(),radar)
+        assertEquals(radar,diagnosticJson.decodeFromString(RadarMirrorReading.serializer(),exchange(encoded)))
+    }
+    @Test fun acceptsOnlyPrivateLocalIpv4() {
+        assertEquals("192.168.43.1", parseLocalIpv4(" 192.168.43.1 ")?.hostAddress)
+        assertEquals("10.0.0.5", parseLocalIpv4("10.0.0.5")?.hostAddress)
+        assertEquals("172.16.0.2", parseLocalIpv4("172.16.0.2")?.hostAddress)
+        assertNull(parseLocalIpv4("127.0.0.1"))
+        assertNull(parseLocalIpv4("8.8.8.8"))
+        assertNull(parseLocalIpv4("172.32.0.1"))
+        assertNull(parseLocalIpv4("192.168.1.256"))
+        assertNull(parseLocalIpv4("192.168.1"))
+        assertNull(parseLocalIpv4("192.168.1.-1"))
+        assertNull(parseLocalIpv4("localhost"))
+    }
+}
