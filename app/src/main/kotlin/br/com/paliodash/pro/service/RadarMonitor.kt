@@ -136,8 +136,8 @@ internal class RadarMonitor(private val app: Application, private val mirror: He
                     val approach = reading?.pointId?.let(catalog::get)?.let { point ->
                         reading.distanceMeters?.let { RadarApproach(point, it, reading.speedKmh) }
                     }
-                    mutableState.update {
-                        it.copy(
+                    mutableState.update { previous ->
+                        previous.copy(
                             galaxyGps = true,
                             status = when {
                                 catalogFailed -> RadarStatus.CATALOG_ERROR
@@ -145,8 +145,8 @@ internal class RadarMonitor(private val app: Application, private val mirror: He
                                 reading.gpsReady -> RadarStatus.ACTIVE
                                 else -> reading.fixIssue?.toRadarStatus() ?: RadarStatus.GALAXY_WAIT
                             },
-                            approach = approach.takeIf { it.enabled },
-                            gpsSpeedKmh = reading?.speedKmh.takeIf { it.enabled },
+                            approach = approach.takeIf { previous.enabled },
+                            gpsSpeedKmh = reading?.speedKmh.takeIf { previous.enabled },
                         )
                     }
                 } else if (current.galaxyGps) {
