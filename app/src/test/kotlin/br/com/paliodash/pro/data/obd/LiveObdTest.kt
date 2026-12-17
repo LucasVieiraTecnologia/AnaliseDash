@@ -1,0 +1,158 @@
+package br.com.paliodash.pro.data.obd
+
+import br.com.paliodash.pro.domain.AdapterTarget
+import br.com.paliodash.pro.domain.BluetoothKind
+import br.com.paliodash.pro.domain.Signal
+import br.com.paliodash.pro.domain.VehicleIdentity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LiveObdTest {
+    @Test fun firstEcuReadingStartsTelemetryAndUnsupportedVinIsNotRequested() = runBlocking {
+        val events = mutableListOf<String>()
+        val link = ScriptedLink(events, mapOf("0900" to "490010000000", "0904" to "49040143414C31"))
+        val identities = mutableListOf<VehicleIdentity>()
+        val stopped = runScanner(events, listOf(link)) {
+            identities += it
+            throw TestFinished()
+        }
+
+        assertTrue(stopped is TestFinished)
+        assertEquals(listOf("stage:CONNECTING", "stage:NEGOTIATING", "stage:LIVE"), events.filter { it.startsWith("stage:") })
+        assertTrue(events.indexOf("read:ATSW00") in 0 until events.indexOf("send:0105"))
+        assertTrue(events.indexOf("read:0105") < events.indexOf("stage:LIVE"))
+        assertTrue(events.indexOf("temperature:85.0") < events.indexOf("send:0900"))
+        assertTrue("send:0902" !in events)
+        assertTrue(events.subList(events.indexOf("send:0900") + 1, events.indexOf("send:0904")).any { it.startsWith("read:01") })
+        assertEquals(listOf(VehicleIdentity(null, listOf("CAL1"), "A5")), identities)
+        assertTrue(link.closed)
+    }
+
+    @Test fun optionalVinTimeoutReopensTheLinkAndKeepsTelemetryWithManualIdentification() = runBlocking {
+        val events = mutableListOf<String>()
+        val first = ScriptedLink(events, mapOf("0900" to "490040000000", "0902" to null))
+        val second = ScriptedLink(events, emptyMap())
+        val identities = mutableListOf<VehicleIdentity>()
+        val stopped = runScanner(events, listOf(first, second)) {
+            identities += it
+            throw TestFinished()
+        }
+
+        assertTrue(stopped is TestFinished)
+        assertEquals(2, events.count { it == "stage:LIVE" })
+        assertEquals(1, events.count { it == "stage:RETRY" })
+        assertEquals(1, events.count { it == "send:0902" })
+        assertEquals(1, events.count { it == "send:0900" })
+        assertTrue(events.indexOf("close") < events.indexOf("stage:RETRY"))
+        assertEquals(listOf(VehicleIdentity(null, emptyList(), "A5")), identities)
+        assertTrue(first.closed && second.closed)
+    }
+
+    @Test fun fallsBackToAlternateTransportWhenReconnectFailsBeforeLive() = runBlocking {
+        val events = mutableListOf<String>()
+        val opened = mutableListOf<BluetoothKind>()
+        var attempts = 0
+        var time = 0L
+        val connector = object : ElmConnector {
+            override fun options(target: AdapterTarget) = listOf(BluetoothKind.BLE, BluetoothKind.SPP)
+            override suspend fun open(target: AdapterTarget, kind: BluetoothKind): ElmLink {
+                opened += kind
+                attempts++
+                return when (attempts) {
+                    // Initial BLE session goes LIVE then drops on VIN read
+                    1 -> ScriptedLink(events, mapOf("0900" to "490040000000", "0902" to null), kind)
+                    // Reconnect on pinned BLE fails before LIVE; next retry fails BLE again and falls back to SPP
+                    2, 3 -> throw java.io.IOException("BLE falhou")
+                    else -> ScriptedLink(events, emptyMap(), kind)
+                }
+            }
+        }
+        val scanner = LiveObd(connector, nowMs = { time }, pause = { time += it })
+        val stopped = runCatching {
+            withTimeout(15_000) {
+                scanner.run(
+                    target = AdapterTarget("Vgate dual", bleAddress = "00:00:00:00:00:01", classicAddress = "00:00:00:00:00:02"),
+                    state = { events += "stage:${it.stage.name}" },
+                    telemetry = {},
+                    codes = {},
+                    requestedPid = { null },
+                    diagnostics = {},
+                    hooks = ProObdHooks(identity = { throw TestFinished() }),
+                )
+            }
+        }.exceptionOrNull()
+
+        assertTrue(stopped is TestFinished)
+        assertEquals(listOf(BluetoothKind.BLE, BluetoothKind.BLE, BluetoothKind.BLE, BluetoothKind.SPP), opened)
+    }
+
+    private suspend fun runScanner(
+        events: MutableList<String>,
+        links: List<ScriptedLink>,
+        identified: suspend (VehicleIdentity) -> Unit,
+    ): Throwable? {
+        val remaining = ArrayDeque(links)
+        var time = 0L
+        val connector = object : ElmConnector {
+            override fun options(target: AdapterTarget) = listOf(BluetoothKind.BLE)
+            override suspend fun open(target: AdapterTarget, kind: BluetoothKind): ElmLink = remaining.removeFirst()
+        }
+        val scanner = LiveObd(connector, nowMs = { time }, pause = { time += it })
+        return runCatching {
+            withTimeout(15_000) {
+                scanner.run(
+                    target = AdapterTarget("Vgate simulado", bleAddress = "00:00:00:00:00:01"),
+                    state = { events += "stage:${it.stage.name}" },
+                    telemetry = { events += "temperature:${it.readings[Signal.ECT]?.value}" },
+                    codes = {},
+                    requestedPid = { null },
+                    diagnostics = {},
+                    hooks = ProObdHooks(identity = identified),
+                )
+            }
+        }.exceptionOrNull()
+    }
+
+    private class ScriptedLink(
+        private val events: MutableList<String>,
+        private val overrides: Map<String, String?>,
+        override val kind: BluetoothKind = BluetoothKind.BLE,
+    ) : ElmLink {
+        private lateinit var command: String
+        var closed = false
+            private set
+
+        override suspend fun write(bytes: ByteArray) {
+            command = bytes.decodeToString().removeSuffix("\r")
+            events += "send:$command"
+        }
+
+        override suspend fun read(): ByteArray {
+            val reply = if (command in overrides) overrides[command] ?: awaitCancellation()
+            else when (command) {
+                "ATZ" -> "ELM327 v1.5"
+                "ATE0", "ATL0", "ATS0", "ATH0", "ATM0", "ATAT1", "ATTP0", "ATSW00" -> "OK"
+                "ATDPN" -> "A5"
+                "0100" -> "410008100000"
+                "0105" -> "41057D"
+                "010C" -> "410C0C80"
+                "ATRV" -> "14.1V"
+                else -> error("Consulta inesperada: $command")
+            }
+            events += "read:$command"
+            return "$reply>".encodeToByteArray()
+        }
+
+        override fun close() {
+            closed = true
+            events += "close"
+        }
+    }
+
+    private class TestFinished : CancellationException()
+}

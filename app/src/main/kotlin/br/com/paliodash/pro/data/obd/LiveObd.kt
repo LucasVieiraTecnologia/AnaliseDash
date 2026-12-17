@@ -1,0 +1,354 @@
+package br.com.paliodash.pro.data.obd
+
+import android.os.SystemClock
+import br.com.paliodash.pro.domain.AdapterTarget
+import br.com.paliodash.pro.domain.BluetoothKind
+import br.com.paliodash.pro.domain.DiagnosticSnapshot
+import java.util.Locale
+import br.com.paliodash.pro.domain.MonitorState
+import br.com.paliodash.pro.domain.ObdEvidence
+import br.com.paliodash.pro.domain.VehicleIdentity
+import br.com.paliodash.pro.domain.Reading
+import br.com.paliodash.pro.domain.Signal
+import br.com.paliodash.pro.domain.Stage
+import br.com.paliodash.pro.domain.Telemetry
+import java.io.IOException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+
+internal data class ProObdHooks(
+    val identity: (suspend (VehicleIdentity) -> Unit)? = null,
+    val request: () -> Long? = { null },
+    val evidence: (ObdEvidence) -> Unit = {},
+)
+
+private class ProObdSession(val hooks: ProObdHooks) {
+    private val blocked = mutableSetOf<String>()
+    private var identificationUnavailable = false
+    var lastRequest: Long? = null
+
+    private suspend fun optional(elm: ElmSession, text: String, timeout: Long): ElmReply? {
+        if (text in blocked) return null
+        return try {
+            val reply = elm.command(text, timeout)
+            if (reply.vehicleLinkInterrupted) throw IOException("A ECU perdeu a comunicação durante o diagnóstico.")
+            reply
+        } catch (e: ElmTimeout) {
+            // A late prompt could corrupt the next command. The transport is reopened and remaining probes are tried.
+            blocked += text
+            throw e
+        }
+    }
+
+    suspend fun identify(elm: ElmSession, identification: VehicleIdentification): VehicleIdentity? {
+        if (identificationUnavailable) return identification.unavailable()
+        return identification.advance { name, timeout ->
+            try {
+                optional(elm, name, timeout)
+            } catch (error: IOException) {
+                // A missing bitmap may be specific to a legacy ECU; the new link can try the VIN directly.
+                if (name != "0900" || error !is ElmTimeout) identificationUnavailable = true
+                throw error
+            }
+        }
+    }
+
+    suspend fun readCodes(elm: ElmSession, pending: Boolean): Set<String>? =
+        optional(elm, if (pending) "07" else "03", 1_900)
+            ?.let { storedCodes(it, if (pending) "47" else "43") }
+
+    suspend fun readFreeze(elm: ElmSession, pid: Int): Double? =
+        optional(elm, String.format(Locale.ROOT, "02%02X00", pid), 1_900)
+            ?.let { decodeFreezeFrame(it, pid) }
+
+}
+
+internal interface ElmConnector {
+    fun options(target: AdapterTarget): List<BluetoothKind>
+    suspend fun open(target: AdapterTarget, kind: BluetoothKind): ElmLink
+}
+
+internal class LiveObd(
+    private val connector: ElmConnector,
+    private val nowMs: () -> Long = SystemClock::elapsedRealtime,
+    private val pause: suspend (Long) -> Unit = { delay(it) },
+) {
+    suspend fun run(
+        target: AdapterTarget,
+        state: (MonitorState) -> Unit,
+        telemetry: (Telemetry) -> Unit,
+        codes: (Set<String>?) -> Unit,
+        requestedPid: () -> Int?,
+        diagnostics: (DiagnosticSnapshot) -> Unit,
+        hooks: ProObdHooks = ProObdHooks(),
+    ) {
+        val pro = ProObdSession(hooks)
+        var transport: BluetoothKind? = null
+        var preferKwp = false
+        var retries = 0
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val failures = mutableListOf<String>()
+            var liveSince: Long? = null
+            val options = try {
+                transport?.let { listOf(it) } ?: connector.options(target)
+            } catch (error: IOException) {
+                failures.add(error.message ?: "Adaptador indisponível.")
+                emptyList()
+            }
+            for (kind in options) {
+                val onLive: (Protocol) -> Unit = { protocol ->
+                    transport = kind
+                    preferKwp = protocol == Protocol.KWP_FAST
+                    liveSince = nowMs()
+                }
+                try {
+                    try {
+                        connectAndMonitor(target, kind, preferKwp, state, telemetry, codes, requestedPid, diagnostics, pro, onLive)
+                    } catch (timeout: ProbeTimedOut) {
+                        if (transport != null) throw timeout
+                        // A late prompt may still be queued. Retry KWP only on a new link.
+                        pause(1_000)
+                        connectAndMonitor(target, kind, true, state, telemetry, codes, requestedPid, diagnostics, pro, onLive)
+                    }
+                } catch (error: ObdConnectionStopped) {
+                    throw error
+                } catch (error: IOException) {
+                    failures.add("${kind.label}: ${error.message}")
+                    if (transport != null) {
+                        if (liveSince == null) {
+                            preferKwp = false
+                            transport = null
+                        }
+                        break
+                    }
+                }
+            }
+
+            val detail = failures.takeIf { it.isNotEmpty() }?.joinToString("\n")
+                ?: "Escolha um adaptador BLE ou um dispositivo SPP pareado."
+            val now = nowMs()
+            if (liveSince?.let { now - it >= 60_000 } == true) retries = 0
+            if (retries == MAX_RETRIES) {
+                throw ObdConnectionStopped("As tentativas de conexão terminaram. $detail")
+            }
+            val retryDelay = INITIAL_BACKOFF shl retries
+            retries++
+            state(MonitorState(
+                stage = Stage.RETRY,
+                detail = detail,
+                retryAtMs = now + retryDelay,
+            ))
+            pause(retryDelay)
+        }
+    }
+
+    private suspend fun connectAndMonitor(
+        target: AdapterTarget,
+        kind: BluetoothKind,
+        forceKwp: Boolean,
+        state: (MonitorState) -> Unit,
+        telemetry: (Telemetry) -> Unit,
+        codes: (Set<String>?) -> Unit,
+        requestedPid: () -> Int?,
+        diagnostics: (DiagnosticSnapshot) -> Unit,
+        pro: ProObdSession,
+        onLive: (Protocol) -> Unit,
+    ) {
+        state(MonitorState(stage = Stage.CONNECTING, transport = kind, detail = target.label))
+        connector.open(target, kind).use { link ->
+            state(MonitorState(stage = Stage.NEGOTIATING, transport = kind, detail = target.label))
+            val elm = ElmSession(link)
+            val setup = ElmInitialization.negotiate(elm, forceKwp)
+            poll(elm, setup, telemetry, codes, requestedPid, diagnostics, pro) {
+                state(MonitorState(stage = Stage.LIVE, transport = kind, protocol = setup.protocol.label))
+                onLive(setup.protocol)
+            }
+        }
+    }
+
+    private suspend fun poll(
+        elm: ElmSession,
+        setup: ProtocolSetup,
+        publish: (Telemetry) -> Unit,
+        codes: (Set<String>?) -> Unit,
+        requestedPid: () -> Int?,
+        diagnostics: (DiagnosticSnapshot) -> Unit,
+        pro: ProObdSession,
+        onFirstReading: () -> Unit,
+    ) {
+        val support = setup.support
+        val signals = Signal.entries.filter(support::accepts)
+        if (signals.none { it.pid != null }) throw IOException("A ECU não anuncia nenhum dos PIDs monitorados.")
+        val readings = mutableMapOf<Signal, Reading>()
+        val misses = mutableMapOf<Signal, Int>()
+        val startedAt = nowMs()
+        val deadline = signals.associateWithTo(mutableMapOf()) { signal ->
+            startedAt + when (signal) {
+                Signal.ECT -> 0L
+                Signal.RPM -> 250L
+                Signal.SPEED -> 500L
+                Signal.MAP -> 750L
+                Signal.ADAPTER_VOLTAGE -> 1_000L
+                else -> signal.intervalMs
+            }
+        }
+        var lastEcuResponse = startedAt
+        var opened = false
+        var identification = pro.hooks.identity?.let { VehicleIdentification(setup.protocolId) }
+        var nextConfirmed = startedAt + 8_000
+        var nextPending = startedAt + 18_000
+        var nextDiagnosticAt = startedAt
+        var evidence = ObdEvidence()
+        var inspection: Inspection? = null
+        val engineOff = EngineOffTimer(speedSupported = support.accepts(Signal.SPEED))
+        var priorityBurst = 0
+        val advertised = support.advertised
+        val raw = mutableMapOf<Int, String>()
+        var nextExtraAt = startedAt + 2_000
+        diagnostics(DiagnosticSnapshot(advertised))
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val earliest = signals.minBy { deadline.getValue(it) }
+            val waiting = deadline.getValue(earliest) - nowMs()
+            if (waiting > 0) pause(waiting)
+            val dueAt = nowMs()
+            val due = signals.filter { deadline.getValue(it) <= dueAt }
+            val favored = due.filter { (it in PRIORITY) == (priorityBurst < 3) }
+            val signal = favored.minByOrNull { deadline.getValue(it) } ?: earliest
+            priorityBurst = if (signal in PRIORITY) (priorityBurst + 1).coerceAtMost(3) else 0
+            val result = elm.command(signal.elmCommand(), 2_500)
+            if (result.vehicleLinkInterrupted) throw IOException("A ECU ou o adaptador perdeu a comunicação.")
+            val now = nowMs()
+            val value = ElmParser.decode(signal, result)
+            if (signal == Signal.MIL) {
+                evidence = evidence.copy(readiness = ElmParser.readiness(result), requestId = null)
+                pro.hooks.evidence(evidence)
+            }
+            if (value != null) {
+                readings[signal] = Reading(value, now)
+                misses.remove(signal)
+                if (signal.pid != null) {
+                    lastEcuResponse = now
+                    if (!opened) {
+                        opened = true
+                        onFirstReading()
+                    }
+                }
+            } else {
+                readings.remove(signal)
+                misses[signal] = ((misses[signal] ?: 0) + 1).coerceAtMost(3)
+            }
+            if (now - lastEcuResponse >= 15_000) {
+                throw IOException("A ECU interrompeu as leituras; aguardando a ignição ou o adaptador.")
+            }
+            val cooldown = if (signal !in PRIORITY && (misses[signal] ?: 0) >= 2) 15_000L else 0L
+            deadline[signal] = now + maxOf(signal.intervalMs, cooldown)
+            val fresh = readings.filter { (key, reading) -> now - reading.observedAtMs <= key.maxAgeMs }
+            if (!opened) continue
+            publish(Telemetry(fresh))
+            if (signal == Signal.SPEED && value != 0.0) engineOff.reset()
+            if (signal == Signal.RPM && engineOff.observe(now, value, fresh[Signal.SPEED]?.value)) {
+                throw ObdConnectionStopped("Scanner desconectado após dois minutos de RPM zero.")
+            }
+            val identifying = identification
+            if (identifying != null) {
+                val identity = pro.identify(elm, identifying)
+                if (identity != null) {
+                    identification = null
+                    pro.hooks.identity?.invoke(identity)
+                }
+                continue
+            }
+            val manual = pro.hooks.request()?.takeIf { it != pro.lastRequest }
+            if (inspection?.requestId != manual) inspection = manual?.let(::Inspection)
+            val work = inspection
+            if (now >= nextDiagnosticAt && (work != null || now >= minOf(nextConfirmed, nextPending))) {
+                val resultAt = nowMs
+                val step = work?.step ?: if (nextConfirmed <= nextPending) 0 else 1
+                when (step) {
+                    0 -> {
+                        val found = pro.readCodes(elm, pending = false)
+                        evidence = evidence.copy(confirmed = found, confirmedAtMs = resultAt(), freezeFrame = null, requestId = null)
+                        nextConfirmed = resultAt() + if (found == null) NO_CODE_RESPONSE_DELAY else 90_000
+                        codes(found)
+                        work?.confirmed = found
+                    }
+                    1 -> {
+                        val found = pro.readCodes(elm, pending = true)
+                        evidence = evidence.copy(pending = found, pendingAtMs = resultAt(), requestId = null)
+                        nextPending = resultAt() + if (found == null) NO_CODE_RESPONSE_DELAY else 120_000
+                        work?.pending = found
+                    }
+                    else -> FREEZE_FIELDS[step - 2].let { (pid, name) ->
+                        pro.readFreeze(elm, pid)?.let { work?.freeze?.put(name, it) }
+                    }
+                }
+                if (work != null) {
+                    work.step++
+                    if ((work.step == 2 && work.confirmed.isNullOrEmpty()) || work.step == 2 + FREEZE_FIELDS.size) {
+                        pro.lastRequest = work.requestId
+                        inspection = null
+                        evidence = evidence.copy(confirmed = work.confirmed, pending = work.pending,
+                            freezeFrame = work.freeze.toMap().takeIf { it.isNotEmpty() }, requestId = work.requestId)
+                    }
+                }
+                pro.hooks.evidence(evidence)
+                nextDiagnosticAt = resultAt() + 500
+                continue
+            }
+            val requested = requestedPid()?.takeIf { it in advertised }
+            if (requested != null && now >= nextExtraAt) {
+                val reply = elm.command(String.format(Locale.ROOT, "01%02X", requested), 2_500)
+                if (reply.vehicleLinkInterrupted) throw IOException("A ECU perdeu a comunicação durante a leitura do PID.")
+                val frames = ElmParser.mode01Frames(reply, requested)
+                raw[requested] = if (frames.isEmpty()) "Sem resposta válida no momento"
+                else frames.distinct().joinToString(" / ") { it.chunked(2).joinToString(" ") }
+                diagnostics(DiagnosticSnapshot(advertised, raw.toMap()))
+                nextExtraAt = nowMs() + 5_000
+            }
+        }
+    }
+
+    private class Inspection(val requestId: Long) {
+        var step = 0
+        var confirmed: Set<String>? = null
+        var pending: Set<String>? = null
+        val freeze = mutableMapOf<String, Double>()
+    }
+
+    private companion object {
+        val FREEZE_FIELDS = listOf(5 to "ect_c", 12 to "rpm", 11 to "map_kpa", 13 to "kmh")
+        const val INITIAL_BACKOFF = 10_000L
+        const val MAX_RETRIES = 3
+        const val NO_CODE_RESPONSE_DELAY = 300_000L
+        val PRIORITY = setOf(Signal.ECT, Signal.RPM, Signal.SPEED)
+    }
+}
+
+internal class EngineOffTimer(private val speedSupported: Boolean) {
+    private var since: Long? = null
+    private var lastSampleAt: Long? = null
+
+    fun reset() {
+        since = null
+        lastSampleAt = null
+    }
+
+    fun observe(now: Long, rpm: Double?, speed: Double?): Boolean {
+        val stationary = speed == 0.0 || (speed == null && !speedSupported)
+        if (rpm != 0.0 || !stationary) {
+            reset()
+            return false
+        }
+        val last = lastSampleAt
+        val start = if (last != null && now - last in 0..Signal.RPM.maxAgeMs) since ?: now else now
+        since = start
+        lastSampleAt = now
+        return now - start >= 120_000
+    }
+}
+
+private val ElmReply.vehicleLinkInterrupted: Boolean
+    get() = fault == ElmFault.UNABLE_TO_CONNECT || fault == ElmFault.INIT_FAILED || fault == ElmFault.STOPPED

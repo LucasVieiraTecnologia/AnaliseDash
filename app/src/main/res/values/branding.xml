@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="mipmap" name="paliodash_launcher">@mipmap/paliodash_logo</item>
+    <color name="paliodash_icon_background">#041121</color>
+    <string name="app_signature" translatable="false">Lucas Augusto</string>
+</resources>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dado Inteligente Dash</string>
+    <string name="service_channel">Conexão OBD</string>
+    <string name="service_connecting">Conectando ao adaptador OBD</string>
+    <string name="service_negotiating">Identificando o protocolo da ECU</string>
+    <string name="service_live">Recebendo telemetria do veículo</string>
+    <string name="service_retrying">Aguardando o adaptador ou a ignição</string>
+    <string name="service_stop">Desconectar</string>
+</resources>
