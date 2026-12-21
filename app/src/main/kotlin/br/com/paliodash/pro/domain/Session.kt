@@ -72,3 +72,16 @@ private val HEX_KEY_32 = Regex("[0-9a-fA-F]{32}")
 
 internal fun normalizedKey(raw: String): String? = raw.filterNot { it.isWhitespace() || it == '-' }
     .takeIf(HEX_KEY_32::matches)
+
+internal enum class ObdProtocolMode(val label: String) {
+    AUTO("Automático (todos os carros)"),
+    KWP_FAST("KWP2000 rápido (Fiat Palio / Fire)"),
+    KWP_5BAUD("KWP2000 5-baud (Fiat / VW / GM K-Line)"),
+    ISO_9141("ISO 9141-2 (carros pré-CAN / importados)"),
+    CAN_500("CAN 500 kbps (Argo / carros 2012+)"),
+    CAN_250("CAN 250 kbps");
+
+    companion object {
+        fun fromName(name: String?): ObdProtocolMode = entries.firstOrNull { it.name == name } ?: AUTO
+    }
+}

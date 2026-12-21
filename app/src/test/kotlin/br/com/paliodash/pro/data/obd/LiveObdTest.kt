@@ -24,13 +24,34 @@ class LiveObdTest {
 
         assertTrue(stopped is TestFinished)
         assertEquals(listOf("stage:CONNECTING", "stage:NEGOTIATING", "stage:LIVE"), events.filter { it.startsWith("stage:") })
-        assertTrue(events.indexOf("read:ATSW00") in 0 until events.indexOf("send:0105"))
+        assertTrue("send:ATSW00" !in events)
         assertTrue(events.indexOf("read:0105") < events.indexOf("stage:LIVE"))
         assertTrue(events.indexOf("temperature:85.0") < events.indexOf("send:0900"))
         assertTrue("send:0902" !in events)
         assertTrue(events.subList(events.indexOf("send:0900") + 1, events.indexOf("send:0904")).any { it.startsWith("read:01") })
         assertEquals(listOf(VehicleIdentity(null, listOf("CAL1"), "A5")), identities)
         assertTrue(link.closed)
+    }
+
+    @Test fun fallsBackToExplicitKwpWhenAutoNegotiatesBitmapButDeliversNoLivePids() = runBlocking {
+        val events = mutableListOf<String>()
+        val first = ScriptedLink(
+            events,
+            mapOf("0105" to "NO DATA", "010C" to "NO DATA", "ATRV" to "12.4V"),
+        )
+        val second = ScriptedLink(events, mapOf("0900" to "NO DATA", "0902" to "NO DATA", "0904" to "NO DATA"))
+        val identities = mutableListOf<VehicleIdentity>()
+        val stopped = runScanner(events, listOf(first, second)) {
+            identities += it
+            throw TestFinished()
+        }
+
+        assertTrue(stopped is TestFinished)
+        assertTrue("send:ATTP0" in events)
+        assertTrue("send:ATTP5" in events)
+        assertEquals(1, events.count { it == "stage:LIVE" })
+        assertEquals(0, events.count { it == "stage:RETRY" })
+        assertTrue(first.closed && second.closed)
     }
 
     @Test fun optionalVinTimeoutReopensTheLinkAndKeepsTelemetryWithManualIdentification() = runBlocking {
@@ -104,7 +125,7 @@ class LiveObdTest {
         }
         val scanner = LiveObd(connector, nowMs = { time }, pause = { time += it })
         return runCatching {
-            withTimeout(15_000) {
+            withTimeout(25_000) {
                 scanner.run(
                     target = AdapterTarget("Vgate simulado", bleAddress = "00:00:00:00:00:01"),
                     state = { events += "stage:${it.stage.name}" },
@@ -136,7 +157,9 @@ class LiveObdTest {
             val reply = if (command in overrides) overrides[command] ?: awaitCancellation()
             else when (command) {
                 "ATZ" -> "ELM327 v1.5"
-                "ATE0", "ATL0", "ATS0", "ATH0", "ATM0", "ATAT1", "ATTP0", "ATSW00" -> "OK"
+                "ATE0", "ATL0", "ATS0", "ATH0", "ATM0", "ATAT1",
+                "ATTP0", "ATTP3", "ATTP4", "ATTP5", "ATPC",
+                -> "OK"
                 "ATDPN" -> "A5"
                 "0100" -> "410008100000"
                 "0105" -> "41057D"

@@ -54,4 +54,15 @@ class AnthropicSchemaTest {
         assertEquals(Severity.MEDIA, decoded.confianca)
         assertEquals(1, decoded.anomalias_detectadas.size)
     }
+
+    @Test fun factoryVehiclesHaveValidIdsAndKnowledgeBases() {
+        val vehicles = br.com.paliodash.pro.domain.FactoryVehicle.entries
+        assertEquals(vehicles.size, vehicles.map { it.id }.toSet().size)
+        assertTrue(vehicles.all { it.displacementCc > 0 && it.knowledgeBase.isNotBlank() })
+        val kbFiles = java.io.File("src/main/assets/knowledge")
+        for (vehicle in vehicles) {
+            val file = java.io.File(kbFiles, "${vehicle.knowledgeBase}.md")
+            assertTrue("Faltando base técnica ${file.path}", file.exists())
+        }
+    }
 }

@@ -47,4 +47,27 @@ class TripComputerTest {
         assertEquals(Fuel.GASOLINE, Fuel.fromName("UNKNOWN"))
         assertEquals(Fuel.GASOLINE, Fuel.fromName(null))
     }
+
+    @Test fun supportsDirectFuelRateAndMafVehiclesWhenMapIsAbsent() {
+        val direct = Telemetry(mapOf(
+            Signal.RPM to Reading(2_000.0, 1_000),
+            Signal.SPEED to Reading(60.0, 1_000),
+            Signal.FUEL_RATE to Reading(4.8, 1_000),
+            Signal.MAF to Reading(10.0, 1_000),
+        ))
+        assertEquals(4.8, direct.tripSample(1_000, FuelSetup()).litersPerHour!!, 0.0001)
+        assertEquals(12.5, direct.tripSample(1_000, FuelSetup()).kmPerLiter!!, 0.0001)
+
+        val mafOnly = Telemetry(mapOf(
+            Signal.RPM to Reading(2_200.0, 1_000),
+            Signal.SPEED to Reading(80.0, 1_000),
+            Signal.MAF to Reading(10.0, 1_000),
+        ))
+        val gasRate = mafOnly.tripSample(1_000, FuelSetup(fuel = Fuel.GASOLINE)).litersPerHour!!
+        val ethRate = mafOnly.tripSample(1_000, FuelSetup(fuel = Fuel.ETHANOL)).litersPerHour!!
+        val blendRate = mafOnly.tripSample(1_000, FuelSetup(fuel = Fuel.BLEND, ethanolPercent = 50.0)).litersPerHour!!
+        assertEquals(36.0 / (14.7 * 0.745), gasRate, 0.001)
+        assertEquals(36.0 / (9.0 * 0.789), ethRate, 0.001)
+        assertTrue(ethRate > blendRate && blendRate > gasRate)
+    }
 }

@@ -91,8 +91,19 @@ interface PalioDao {
     @Transaction
     suspend fun selectVehicle(id: Int, vin: String?): Boolean {
         val row = vehicle(id) ?: return false
+        if (FactoryVehicle.byId(id)?.isGeneric == true) {
+            markSelected(id)
+            return true
+        }
         if (vin != null && row.savedVin != null && row.savedVin != vin) return false
         if (vin != null) setVin(id, vin)
+        markSelected(id)
+        return true
+    }
+
+    @Transaction
+    suspend fun selectVehicleWithoutVin(id: Int): Boolean {
+        if (vehicle(id) == null) return false
         markSelected(id)
         return true
     }
@@ -172,7 +183,8 @@ abstract class PalioDatabase : RoomDatabase() {
             Room.databaseBuilder(context, PalioDatabase::class.java, "paliodash.db")
                 .addMigrations(MIGRATION_1_2)
                 .addCallback(object : Callback() {
-                    override fun onCreate(db: SupportSQLiteDatabase) = seedVehicles(db)
+                    override fun onCreate(db: SupportSQLiteDatabase) = seedVehicles(db, initialCreate = true)
+                    override fun onOpen(db: SupportSQLiteDatabase) = seedVehicles(db, initialCreate = false)
                 }).build()
 
         internal val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -188,16 +200,17 @@ abstract class PalioDatabase : RoomDatabase() {
                 db.execSQL("CREATE TABLE IF NOT EXISTS ai_diagnoses (id TEXT NOT NULL, tripId TEXT NOT NULL, vehicleId INTEGER NOT NULL, createdAt INTEGER NOT NULL, status TEXT NOT NULL, inputJson TEXT NOT NULL, outputJson TEXT, error TEXT, cachedInputTokens INTEGER, PRIMARY KEY(id), FOREIGN KEY(tripId) REFERENCES trips(id) ON UPDATE NO ACTION ON DELETE CASCADE, FOREIGN KEY(vehicleId) REFERENCES vehicle_profiles(id) ON UPDATE NO ACTION ON DELETE NO ACTION)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_ai_diagnoses_tripId ON ai_diagnoses (tripId)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_ai_diagnoses_vehicleId ON ai_diagnoses (vehicleId)")
-                seedVehicles(db)
+                seedVehicles(db, initialCreate = true)
                 db.execSQL("UPDATE vehicle_profiles SET currentFuelType = COALESCE((SELECT fuel FROM fuel_settings WHERE id = 1), 'GASOLINE') WHERE id = 1")
             }
         }
 
-        private fun seedVehicles(db: SupportSQLiteDatabase) {
+        private fun seedVehicles(db: SupportSQLiteDatabase, initialCreate: Boolean = true) {
             for (vehicle in FactoryVehicle.entries) {
                 db.execSQL("INSERT OR IGNORE INTO vehicle_profiles (id,name,brand,model,year,engine,ecu,savedVin,obdProtocolHint,currentFuelType,knowledgeBaseKey,isLastSelected) VALUES (?,?,?,?,?,?,?,NULL,?,?,?,?)",
-                    arrayOf<Any>(vehicle.id, vehicle.title, "Fiat", vehicle.model, vehicle.year, vehicle.engine,
-                        vehicle.ecu, vehicle.protocolHint, "GASOLINE", vehicle.knowledgeBase, if (vehicle.id == 1) 1 else 0))
+                    arrayOf<Any>(vehicle.id, vehicle.title, vehicle.brand, vehicle.model, vehicle.year, vehicle.engine,
+                        vehicle.ecu, vehicle.protocolHint, "GASOLINE", vehicle.knowledgeBase,
+                        if (initialCreate && vehicle.id == 1) 1 else 0))
             }
         }
     }

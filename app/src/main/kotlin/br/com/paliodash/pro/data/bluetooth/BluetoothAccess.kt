@@ -96,7 +96,8 @@ class BluetoothAccess(private val context: Context) {
 
     private fun looksLikeObd(name: String): Boolean {
         val normalized = name.uppercase(Locale.ROOT)
-        return listOf("VGATE", "ICAR", "OBD", "ELM", "VLINKER").any { it in normalized }
+        return listOf("VGATE", "VLINK", "V-LINK", "ICAR", "OBD", "ELM", "VLINKER", "KONNWEI", "VEEPEAK", "SCAN")
+            .any { it in normalized }
     }
 
     private fun cleanDeviceName(raw: String?): String? =

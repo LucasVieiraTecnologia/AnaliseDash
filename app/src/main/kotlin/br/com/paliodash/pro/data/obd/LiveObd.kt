@@ -8,6 +8,7 @@ import java.util.Locale
 import br.com.paliodash.pro.domain.MonitorState
 import br.com.paliodash.pro.domain.ObdEvidence
 import br.com.paliodash.pro.domain.VehicleIdentity
+import br.com.paliodash.pro.domain.ObdProtocolMode
 import br.com.paliodash.pro.domain.Reading
 import br.com.paliodash.pro.domain.Signal
 import br.com.paliodash.pro.domain.Stage
@@ -16,6 +17,9 @@ import java.io.IOException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+
+private class NoInitialPidReadingsException(val protocol: Protocol) :
+    IOException("A ECU interrompeu as leituras; aguardando a ignição ou o adaptador.")
 
 internal data class ProObdHooks(
     val identity: (suspend (VehicleIdentity) -> Unit)? = null,
@@ -54,12 +58,12 @@ private class ProObdSession(val hooks: ProObdHooks) {
         }
     }
 
-    suspend fun readCodes(elm: ElmSession, pending: Boolean): Set<String>? =
-        optional(elm, if (pending) "07" else "03", 1_900)
+    suspend fun readCodes(elm: ElmSession, pending: Boolean, legacyBus: Boolean): Set<String>? =
+        optional(elm, if (pending) "07" else "03", if (legacyBus) 4_500L else 1_900L)
             ?.let { storedCodes(it, if (pending) "47" else "43") }
 
-    suspend fun readFreeze(elm: ElmSession, pid: Int): Double? =
-        optional(elm, String.format(Locale.ROOT, "02%02X00", pid), 1_900)
+    suspend fun readFreeze(elm: ElmSession, pid: Int, legacyBus: Boolean): Double? =
+        optional(elm, String.format(Locale.ROOT, "02%02X00", pid), if (legacyBus) 4_500L else 1_900L)
             ?.let { decodeFreezeFrame(it, pid) }
 
 }
@@ -82,10 +86,11 @@ internal class LiveObd(
         requestedPid: () -> Int?,
         diagnostics: (DiagnosticSnapshot) -> Unit,
         hooks: ProObdHooks = ProObdHooks(),
+        protocolMode: () -> ObdProtocolMode = { ObdProtocolMode.AUTO },
     ) {
         val pro = ProObdSession(hooks)
         var transport: BluetoothKind? = null
-        var preferKwp = false
+        var preferredProtocol: Protocol? = null
         var retries = 0
         while (true) {
             currentCoroutineContext().ensureActive()
@@ -100,17 +105,36 @@ internal class LiveObd(
             for (kind in options) {
                 val onLive: (Protocol) -> Unit = { protocol ->
                     transport = kind
-                    preferKwp = protocol == Protocol.KWP_FAST
+                    preferredProtocol = protocol
                     liveSince = nowMs()
                 }
+                val baseOrder = ElmInitialization.protocolOrder(protocolMode())
+                val pinned = preferredProtocol
+                var remaining = if (pinned != null) {
+                    listOf(pinned) + baseOrder.filter { it != pinned }
+                } else {
+                    baseOrder
+                }
+                var reopens = 0
                 try {
-                    try {
-                        connectAndMonitor(target, kind, preferKwp, state, telemetry, codes, requestedPid, diagnostics, pro, onLive)
-                    } catch (timeout: ProbeTimedOut) {
-                        if (transport != null) throw timeout
-                        // A late prompt may still be queued. Retry KWP only on a new link.
-                        pause(1_000)
-                        connectAndMonitor(target, kind, true, state, telemetry, codes, requestedPid, diagnostics, pro, onLive)
+                    while (true) {
+                        try {
+                            connectAndMonitor(target, kind, remaining, state, telemetry, codes, requestedPid, diagnostics, pro, onLive)
+                            break
+                        } catch (timeout: ProbeTimedOut) {
+                            if (liveSince != null || reopens >= MAX_PROTOCOL_REOPENS) throw timeout
+                            remaining = remainingAfter(remaining, timeout.failedProtocol)
+                            if (remaining.isEmpty()) throw timeout
+                            reopens++
+                            // A late prompt may still be queued. Reopen a clean link for the next protocol.
+                            pause(1_000)
+                        } catch (silent: NoInitialPidReadingsException) {
+                            if (liveSince != null || reopens >= MAX_PROTOCOL_REOPENS) throw silent
+                            remaining = remainingAfter(remaining, silent.protocol)
+                            if (remaining.isEmpty()) throw silent
+                            reopens++
+                            pause(1_000)
+                        }
                     }
                 } catch (error: ObdConnectionStopped) {
                     throw error
@@ -118,7 +142,7 @@ internal class LiveObd(
                     failures.add("${kind.label}: ${error.message}")
                     if (transport != null) {
                         if (liveSince == null) {
-                            preferKwp = false
+                            preferredProtocol = null
                             transport = null
                         }
                         break
@@ -144,10 +168,15 @@ internal class LiveObd(
         }
     }
 
+    private fun remainingAfter(current: List<Protocol>, failed: Protocol): List<Protocol> {
+        val index = current.indexOf(failed)
+        return if (index >= 0) current.drop(index + 1) else current.drop(1)
+    }
+
     private suspend fun connectAndMonitor(
         target: AdapterTarget,
         kind: BluetoothKind,
-        forceKwp: Boolean,
+        candidates: List<Protocol>,
         state: (MonitorState) -> Unit,
         telemetry: (Telemetry) -> Unit,
         codes: (Set<String>?) -> Unit,
@@ -160,7 +189,7 @@ internal class LiveObd(
         connector.open(target, kind).use { link ->
             state(MonitorState(stage = Stage.NEGOTIATING, transport = kind, detail = target.label))
             val elm = ElmSession(link)
-            val setup = ElmInitialization.negotiate(elm, forceKwp)
+            val setup = ElmInitialization.negotiate(elm, candidates, settlePause = pause)
             poll(elm, setup, telemetry, codes, requestedPid, diagnostics, pro) {
                 state(MonitorState(stage = Stage.LIVE, transport = kind, protocol = setup.protocol.label))
                 onLive(setup.protocol)
@@ -179,6 +208,9 @@ internal class LiveObd(
         onFirstReading: () -> Unit,
     ) {
         val support = setup.support
+        val legacyBus = setup.isLegacyBus
+        val pidTimeoutMs = if (legacyBus) 5_500L else 2_500L
+        val silenceLimitMs = if (legacyBus) 25_000L else 15_000L
         val signals = Signal.entries.filter(support::accepts)
         if (signals.none { it.pid != null }) throw IOException("A ECU não anuncia nenhum dos PIDs monitorados.")
         val readings = mutableMapOf<Signal, Reading>()
@@ -196,7 +228,7 @@ internal class LiveObd(
         }
         var lastEcuResponse = startedAt
         var opened = false
-        var identification = pro.hooks.identity?.let { VehicleIdentification(setup.protocolId) }
+        var identification = pro.hooks.identity?.let { VehicleIdentification(setup.protocolId, legacyBus = legacyBus) }
         var nextConfirmed = startedAt + 8_000
         var nextPending = startedAt + 18_000
         var nextDiagnosticAt = startedAt
@@ -218,7 +250,7 @@ internal class LiveObd(
             val favored = due.filter { (it in PRIORITY) == (priorityBurst < 3) }
             val signal = favored.minByOrNull { deadline.getValue(it) } ?: earliest
             priorityBurst = if (signal in PRIORITY) (priorityBurst + 1).coerceAtMost(3) else 0
-            val result = elm.command(signal.elmCommand(), 2_500)
+            val result = elm.command(signal.elmCommand(), pidTimeoutMs)
             if (result.vehicleLinkInterrupted) throw IOException("A ECU ou o adaptador perdeu a comunicação.")
             val now = nowMs()
             val value = ElmParser.decode(signal, result)
@@ -240,7 +272,8 @@ internal class LiveObd(
                 readings.remove(signal)
                 misses[signal] = ((misses[signal] ?: 0) + 1).coerceAtMost(3)
             }
-            if (now - lastEcuResponse >= 15_000) {
+            if (now - lastEcuResponse >= silenceLimitMs) {
+                if (!opened) throw NoInitialPidReadingsException(setup.protocol)
                 throw IOException("A ECU interrompeu as leituras; aguardando a ignição ou o adaptador.")
             }
             val cooldown = if (signal !in PRIORITY && (misses[signal] ?: 0) >= 2) 15_000L else 0L
@@ -269,20 +302,20 @@ internal class LiveObd(
                 val step = work?.step ?: if (nextConfirmed <= nextPending) 0 else 1
                 when (step) {
                     0 -> {
-                        val found = pro.readCodes(elm, pending = false)
+                        val found = pro.readCodes(elm, pending = false, legacyBus = legacyBus)
                         evidence = evidence.copy(confirmed = found, confirmedAtMs = resultAt(), freezeFrame = null, requestId = null)
                         nextConfirmed = resultAt() + if (found == null) NO_CODE_RESPONSE_DELAY else 90_000
                         codes(found)
                         work?.confirmed = found
                     }
                     1 -> {
-                        val found = pro.readCodes(elm, pending = true)
+                        val found = pro.readCodes(elm, pending = true, legacyBus = legacyBus)
                         evidence = evidence.copy(pending = found, pendingAtMs = resultAt(), requestId = null)
                         nextPending = resultAt() + if (found == null) NO_CODE_RESPONSE_DELAY else 120_000
                         work?.pending = found
                     }
                     else -> FREEZE_FIELDS[step - 2].let { (pid, name) ->
-                        pro.readFreeze(elm, pid)?.let { work?.freeze?.put(name, it) }
+                        pro.readFreeze(elm, pid, legacyBus = legacyBus)?.let { work?.freeze?.put(name, it) }
                     }
                 }
                 if (work != null) {
@@ -300,7 +333,7 @@ internal class LiveObd(
             }
             val requested = requestedPid()?.takeIf { it in advertised }
             if (requested != null && now >= nextExtraAt) {
-                val reply = elm.command(String.format(Locale.ROOT, "01%02X", requested), 2_500)
+                val reply = elm.command(String.format(Locale.ROOT, "01%02X", requested), pidTimeoutMs)
                 if (reply.vehicleLinkInterrupted) throw IOException("A ECU perdeu a comunicação durante a leitura do PID.")
                 val frames = ElmParser.mode01Frames(reply, requested)
                 raw[requested] = if (frames.isEmpty()) "Sem resposta válida no momento"
@@ -322,6 +355,7 @@ internal class LiveObd(
         val FREEZE_FIELDS = listOf(5 to "ect_c", 12 to "rpm", 11 to "map_kpa", 13 to "kmh")
         const val INITIAL_BACKOFF = 10_000L
         const val MAX_RETRIES = 3
+        const val MAX_PROTOCOL_REOPENS = 3
         const val NO_CODE_RESPONSE_DELAY = 300_000L
         val PRIORITY = setOf(Signal.ECT, Signal.RPM, Signal.SPEED)
     }

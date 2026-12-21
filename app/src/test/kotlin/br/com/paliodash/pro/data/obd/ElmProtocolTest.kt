@@ -185,12 +185,65 @@ class ElmProtocolTest {
         link.expectAndReply("ATTP5", "OK")
         link.expectAndReply("0100", "410008100000")
         link.expectAndReply("ATDPN", "5")
-        link.expectAndReply("ATSW00", "OK")
         val result = init.await()
         assertEquals(Protocol.KWP_FAST, result.protocol)
+        assertTrue(result.isLegacyBus)
         assertTrue(result.support.accepts(Signal.ECT))
         assertTrue(result.support.accepts(Signal.RPM))
         assertFalse(result.support.accepts(Signal.ECU_VOLTAGE))
+        assertNull(link.sent.tryReceive().getOrNull())
+    }
+
+    @Test
+    fun fallsThroughKwpFastToKwp5BaudAndIso9141() = runBlocking {
+        val link = TestLink()
+        val init = async { ElmInitialization.negotiate(ElmSession(link, commandGapMs = 0), forceKwp = false) }
+        link.replyInitialization()
+        link.expectAndReply("ATTP0", "OK")
+        link.expectAndReply("0100", "UNABLE TO CONNECT")
+        link.expectAndReply("ATPC", "OK")
+        link.expectAndReply("ATTP5", "OK")
+        link.expectAndReply("0100", "BUS INIT: ...ERROR")
+        link.expectAndReply("ATPC", "OK")
+        link.expectAndReply("ATTP4", "OK")
+        link.expectAndReply("0100", "UNABLE TO CONNECT")
+        link.expectAndReply("ATPC", "OK")
+        link.expectAndReply("ATTP3", "OK")
+        link.expectAndReply("0100", "BUS INIT: ...OK410008100000")
+        link.expectAndReply("ATDPN", "3")
+        val result = init.await()
+        assertEquals(Protocol.ISO_9141, result.protocol)
+        assertTrue(result.isLegacyBus)
+        assertTrue(result.support.accepts(Signal.ECT))
+        assertTrue(result.support.accepts(Signal.RPM))
+    }
+
+    @Test
+    fun parsesInlineBusInitOkAndMultiEcuNoDataWithoutDroppingFrames() {
+        val inline = ElmParser.parse("0100", "BUS INIT: ...OK410089100001")
+        assertNull(inline.fault)
+        assertEquals(setOf(0x01, 0x05, 0x08, 0x0C, 0x20), ElmParser.supportedPids(inline, 0))
+
+        val multiEcu = ElmParser.parse("0105", "41057D\rNO DATA")
+        assertNull(multiEcu.fault)
+        assertEquals(85.0, ElmParser.decode(Signal.ECT, multiEcu) ?: Double.NaN, 0.001)
+    }
+
+    @Test
+    fun wrapsFallbackPidTimeoutInProbeTimedOut() = runBlocking {
+        val link = TestLink()
+        val init = async {
+            runCatching { ElmInitialization.negotiate(ElmSession(link, commandGapMs = 0), listOf(Protocol.AUTO)) }
+        }
+        link.replyInitialization()
+        link.expectAndReply("ATTP0", "OK")
+        link.expectAndReply("0100", "NO DATA")
+        link.expectAndReply("ATDPN", "A5")
+        assertEquals("010C\r", link.sent.receive())
+        // Do not reply to 010C so it hits ElmTimeout and wraps into ProbeTimedOut(Protocol.AUTO)
+        val error = withTimeoutOrNull(7_000) { init.await().exceptionOrNull() }
+        assertTrue(error is ProbeTimedOut)
+        assertEquals(Protocol.AUTO, (error as ProbeTimedOut).failedProtocol)
     }
 
     @Test
