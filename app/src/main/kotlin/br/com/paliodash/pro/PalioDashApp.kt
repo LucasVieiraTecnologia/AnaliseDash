@@ -23,6 +23,7 @@ import br.com.paliodash.pro.data.obd.LiveObd
 import br.com.paliodash.pro.data.obd.Simulator
 import br.com.paliodash.pro.domain.AdapterTarget
 import br.com.paliodash.pro.domain.MonitorState
+import br.com.paliodash.pro.domain.ObdProtocolMode
 import br.com.paliodash.pro.domain.Stage
 import br.com.paliodash.pro.domain.Signal
 import br.com.paliodash.pro.domain.TelemetryRepository
@@ -51,6 +52,7 @@ internal data class MonitorSettings(
     val simulatedOverheat: Boolean = false,
     val simulatedSignalLoss: Boolean = false,
     val simulatedDtc: Boolean = false,
+    val protocolMode: ObdProtocolMode = ObdProtocolMode.AUTO,
 )
 
 @Singleton
@@ -91,7 +93,13 @@ internal class MonitorContainer @Inject constructor(@param:ApplicationContext pr
         } else {
             null
         }
-        return MonitorSettings(target, preferences.getBoolean("simulation", false))
+        val mode = ObdProtocolMode.fromName(preferences.getString("protocol_mode", null))
+        return MonitorSettings(target, preferences.getBoolean("simulation", false), protocolMode = mode)
+    }
+
+    fun setProtocolMode(mode: ObdProtocolMode) {
+        preferences.edit().putString("protocol_mode", mode.name).apply()
+        mutableSettings.value = settings.value.copy(protocolMode = mode)
     }
 
     fun setTarget(target: AdapterTarget?) {

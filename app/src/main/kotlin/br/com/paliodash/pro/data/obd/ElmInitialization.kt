@@ -1,39 +1,97 @@
 package br.com.paliodash.pro.data.obd
 
+import br.com.paliodash.pro.domain.ObdProtocolMode
 import br.com.paliodash.pro.domain.Signal
 import java.io.IOException
 import java.util.Locale
+import kotlinx.coroutines.delay
 
-internal enum class Protocol(val atCommand: String, val label: String) {
-    AUTO("ATTP0", "Automático"),
-    KWP_FAST("ATTP5", "ISO 14230-4 KWP rápido"),
+internal enum class Protocol(
+    val atCommand: String,
+    val label: String,
+    val probeTimeoutMs: Long,
+    val legacyBus: Boolean,
+) {
+    AUTO("ATTP0", "Automático", 16_000L, false),
+    KWP_FAST("ATTP5", "ISO 14230-4 KWP rápido", 8_000L, true),
+    KWP_5BAUD("ATTP4", "ISO 14230-4 KWP 5-baud", 12_000L, true),
+    ISO_9141("ATTP3", "ISO 9141-2", 12_000L, true),
+    CAN_11_500("ATTP6", "CAN 11 bits 500 kbps", 5_000L, false),
+    CAN_29_500("ATTP7", "CAN 29 bits 500 kbps", 5_000L, false),
+    CAN_11_250("ATTP8", "CAN 11 bits 250 kbps", 5_000L, false),
+    CAN_29_250("ATTP9", "CAN 29 bits 250 kbps", 5_000L, false),
+    J1850_VPW("ATTP2", "SAE J1850 VPW", 6_000L, true),
+    J1850_PWM("ATTP1", "SAE J1850 PWM", 6_000L, true),
 }
 
-internal class ProbeTimedOut(cause: ElmTimeout) : IOException(cause.message, cause)
+internal class ProbeTimedOut(val failedProtocol: Protocol, cause: ElmTimeout) : IOException(cause.message, cause)
 
 internal object ElmInitialization {
+    fun protocolOrder(mode: ObdProtocolMode = ObdProtocolMode.AUTO): List<Protocol> = when (mode) {
+        ObdProtocolMode.AUTO -> listOf(
+            Protocol.AUTO,
+            Protocol.KWP_FAST,
+            Protocol.KWP_5BAUD,
+            Protocol.ISO_9141,
+            Protocol.CAN_11_500,
+            Protocol.CAN_29_500,
+            Protocol.CAN_11_250,
+            Protocol.CAN_29_250,
+            Protocol.J1850_VPW,
+            Protocol.J1850_PWM,
+        )
+        ObdProtocolMode.KWP_FAST -> listOf(Protocol.KWP_FAST, Protocol.KWP_5BAUD, Protocol.ISO_9141, Protocol.AUTO)
+        ObdProtocolMode.KWP_5BAUD -> listOf(Protocol.KWP_5BAUD, Protocol.KWP_FAST, Protocol.ISO_9141, Protocol.AUTO)
+        ObdProtocolMode.ISO_9141 -> listOf(Protocol.ISO_9141, Protocol.KWP_5BAUD, Protocol.KWP_FAST, Protocol.AUTO)
+        ObdProtocolMode.CAN_500 -> listOf(Protocol.CAN_11_500, Protocol.CAN_29_500, Protocol.AUTO)
+        ObdProtocolMode.CAN_250 -> listOf(Protocol.CAN_11_250, Protocol.CAN_29_250, Protocol.AUTO)
+    }
+
     private suspend fun configure(elm: ElmSession) {
-        val reset = elm.command("ATZ", 4_000)
+        val reset = elm.command("ATZ", 5_000)
         if (reset.lines.isEmpty() || reset.fault != null) {
             throw IOException("O adaptador não respondeu corretamente à reinicialização ELM.")
         }
-        for (command in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATM0")) {
+        val firstEchoOff = elm.command("ATE0", 1_500)
+        if (!firstEchoOff.isOk) {
+            // Some BLE ELM clones leave a residual boot banner byte right after ATZ.
+            val retryEchoOff = elm.command("ATE0", 1_500)
+            if (!retryEchoOff.isOk) throw IOException("O adaptador recusou ATE0.")
+        }
+        for (command in listOf("ATL0", "ATS0", "ATH0")) {
             requireOk(elm, command)
         }
-        val timing = elm.command("ATAT1", 1_500)
-        if (!timing.isOk && timing.fault != ElmFault.UNKNOWN_COMMAND) {
-            throw IOException("O adaptador recusou ATAT1.")
+        for (optional in listOf("ATM0", "ATAT1")) {
+            val reply = elm.command(optional, 1_500)
+            if (!reply.isOk && reply.fault != ElmFault.UNKNOWN_COMMAND) {
+                throw IOException("O adaptador recusou $optional.")
+            }
         }
     }
 
-    suspend fun negotiate(elm: ElmSession, forceKwp: Boolean): ProtocolSetup {
+    suspend fun negotiate(elm: ElmSession, forceKwp: Boolean = false): ProtocolSetup =
+        negotiate(
+            elm = elm,
+            candidates = if (forceKwp) protocolOrder().drop(1) else protocolOrder(),
+            settlePause = {},
+        )
+
+    suspend fun negotiate(
+        elm: ElmSession,
+        candidates: List<Protocol>,
+        settlePause: suspend (Long) -> Unit = { delay(it) },
+    ): ProtocolSetup {
+        val plan = candidates.ifEmpty { protocolOrder() }
         configure(elm)
-        if (!forceKwp) {
-            probe(elm, Protocol.AUTO)?.let { return it }
-            requireOk(elm, "ATPC")
+        for ((index, protocol) in plan.withIndex()) {
+            if (index > 0) {
+                elm.command("ATPC", 1_500)
+                // ISO 14230 W5 bus-idle pause so K-Line ECUs reset cleanly before the next init pulse.
+                settlePause(350)
+            }
+            probe(elm, protocol)?.let { return it }
         }
-        return probe(elm, Protocol.KWP_FAST)
-            ?: throw IOException("A ECU não respondeu aos PIDs OBD (automático/KWP rápido).")
+        throw IOException("A ECU não respondeu aos PIDs OBD. Confira se a ignição está ligada (painel aceso).")
     }
 
     private suspend fun requireOk(elm: ElmSession, command: String) {
@@ -43,50 +101,54 @@ internal object ElmInitialization {
 
     private suspend fun probe(elm: ElmSession, protocol: Protocol): ProtocolSetup? {
         requireOk(elm, protocol.atCommand)
-        val reply = try {
-            elm.command("0100", 11_000)
+        return try {
+            val reply = elm.command("0100", protocol.probeTimeoutMs)
+            when (reply.fault) {
+                ElmFault.UNABLE_TO_CONNECT,
+                ElmFault.INIT_FAILED,
+                ElmFault.STOPPED,
+                ElmFault.DATA_ERROR,
+                -> return null
+                else -> Unit
+            }
+            val protocolId = elm.command("ATDPN", 1_500).lines.firstOrNull { standardProtocol.matches(it) }
+            val legacyDetected = protocol.legacyBus || protocolId?.lastOrNull() in legacyProtocolIds
+            val first = ElmParser.supportedPids(reply, 0x00)
+            val support = if (first != null) {
+                readBitmap(elm, first, if (legacyDetected) 5_000L else 2_500L)
+            } else {
+                val verified = listOf(Signal.RPM, Signal.SPEED, Signal.ECT).filter { signal ->
+                    ElmParser.decode(signal, elm.command(signal.elmCommand(), 4_500)) != null
+                }.mapNotNull { it.pid }.toSet()
+                if (verified.isEmpty()) return null
+                PidSupport(verified, hasBitmap = false)
+            }
+            ProtocolSetup(protocol, support, protocolId)
         } catch (timeout: ElmTimeout) {
-            if (protocol == Protocol.AUTO) throw ProbeTimedOut(timeout)
-            throw timeout
+            throw ProbeTimedOut(protocol, timeout)
         }
-        when (reply.fault) {
-            ElmFault.UNABLE_TO_CONNECT, ElmFault.INIT_FAILED -> return null
-            ElmFault.STOPPED -> throw IOException("O adaptador interrompeu a negociação com a ECU.")
-            else -> Unit
-        }
-        val protocolId = elm.command("ATDPN", 1_300).lines.firstOrNull { standardProtocol.matches(it) }
-        if (protocolId?.last() !in protocolsWithoutIsoWakeup) {
-            // Once the link closes, the adapter must not keep the ISO session open on its own.
-            val wakeup = elm.command("ATSW00", 1_500)
-            if (!wakeup.isOk) throw ObdConnectionStopped("O adaptador não confirmou a desativação das mensagens periódicas.")
-        }
-        val first = ElmParser.supportedPids(reply, 0x00)
-        val support = if (first != null) readBitmap(elm, first) else {
-            val verified = listOf(Signal.RPM, Signal.SPEED, Signal.ECT).filter { signal ->
-                ElmParser.decode(signal, elm.command(signal.elmCommand(), 2_500)) != null
-            }.mapNotNull { it.pid }.toSet()
-            if (verified.isEmpty()) return null
-            PidSupport(verified, hasBitmap = false)
-        }
-        return ProtocolSetup(protocol, support, protocolId)
     }
 
-    private suspend fun readBitmap(elm: ElmSession, first: Set<Int>): PidSupport {
+    private suspend fun readBitmap(elm: ElmSession, first: Set<Int>, timeoutMs: Long): PidSupport {
         val supported = first.toMutableSet()
         for (page in 0x20..0xE0 step 0x20) {
             if (page !in supported) break
             val command = String.format(Locale.ROOT, "01%02X", page)
-            val pagePids = ElmParser.supportedPids(elm.command(command, 2_500), page) ?: break
+            val pagePids = ElmParser.supportedPids(elm.command(command, timeoutMs), page) ?: break
             supported.addAll(pagePids)
         }
         return PidSupport(supported)
     }
 
-    private val standardProtocol = Regex("A?[1-9]")
-    private val protocolsWithoutIsoWakeup = setOf('1', '2', '6', '7', '8', '9')
+    private val standardProtocol = Regex("A?[0-9A-C]")
+    internal val legacyProtocolIds = setOf('1', '2', '3', '4', '5')
 }
 
-internal data class ProtocolSetup(val protocol: Protocol, val support: PidSupport, val protocolId: String?)
+internal data class ProtocolSetup(val protocol: Protocol, val support: PidSupport, val protocolId: String?) {
+    val isLegacyBus: Boolean
+        get() = protocol.legacyBus || protocolId?.lastOrNull() in ElmInitialization.legacyProtocolIds
+}
+
 internal data class PidSupport(val supported: Set<Int>, val hasBitmap: Boolean = true) {
     val advertised: Set<Int> get() = if (hasBitmap) {
         supported.filterTo(sortedSetOf()) { it % 0x20 != 0 && it <= 0xFF }

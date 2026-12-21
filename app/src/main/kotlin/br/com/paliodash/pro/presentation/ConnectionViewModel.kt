@@ -67,8 +67,10 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch { keyConfigured.value = withContext(Dispatchers.IO) { monitor.diagnosisQueue.keys.read() != null } }
     }
 
-    suspend fun chooseVehicle(id: Int, replace: Boolean = false): Boolean =
-        monitor.vehicle.confirm(id, replace)
+    suspend fun chooseVehicle(id: Int, replace: Boolean = false, bindVin: Boolean = true): Boolean =
+        monitor.vehicle.confirm(id, replace, bindVin)
+
+    internal fun setProtocolMode(mode: ObdProtocolMode) = monitor.setProtocolMode(mode)
 
     fun updateKey(key: String?) {
         viewModelScope.launch {

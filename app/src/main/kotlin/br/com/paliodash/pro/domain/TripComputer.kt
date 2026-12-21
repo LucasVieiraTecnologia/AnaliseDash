@@ -28,16 +28,24 @@ fun Telemetry.tripSample(now: Long, setup: FuelSetup): TripSample {
     val speed = read(Signal.SPEED)
     val rpm = read(Signal.RPM)
     if (rpm == 0.0) return TripSample(speed, 0.0)
-    val map = read(Signal.MAP)
-    val kelvin = read(Signal.IAT)?.plus(273.15)
-    if (rpm == null || map == null || kelvin == null || map <= 0 || kelvin <= 0) return TripSample(speed, null)
+    val directRate = read(Signal.FUEL_RATE)
+    if (rpm != null && directRate != null && directRate >= 0.0) {
+        return TripSample(speed, directRate)
+    }
     val ethanol = when (setup.fuel) {
         Fuel.GASOLINE -> 0.0
         Fuel.ETHANOL -> 1.0
-        Fuel.BLEND -> setup.ethanolPercent / 100
+        Fuel.BLEND -> (setup.ethanolPercent / 100.0).coerceIn(0.0, 1.0)
     }
     val airKgPerLiterFuel = (1 - ethanol) * Fuel.GASOLINE.afr * Fuel.GASOLINE.density +
         ethanol * Fuel.ETHANOL.afr * Fuel.ETHANOL.density
+    val maf = read(Signal.MAF)
+    if (rpm != null && maf != null && maf > 0.0 && airKgPerLiterFuel > 0.0) {
+        return TripSample(speed, (maf / 1_000.0) * 3600.0 / airKgPerLiterFuel)
+    }
+    val map = read(Signal.MAP)
+    val kelvin = read(Signal.IAT)?.plus(273.15)
+    if (rpm == null || map == null || kelvin == null || map <= 0 || kelvin <= 0) return TripSample(speed, null)
     val airKgPerSecond = map * 1000 / (287.05 * kelvin) * (setup.displacementCc / 1_000_000.0) * rpm / 120 * setup.efficiency
     return TripSample(speed, airKgPerSecond * 3600 / airKgPerLiterFuel)
 }

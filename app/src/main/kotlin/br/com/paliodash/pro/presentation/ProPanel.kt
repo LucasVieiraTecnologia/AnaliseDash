@@ -46,12 +46,12 @@ internal fun VehicleSelector(viewModel: ConnectionViewModel, stage: Stage) {
         if (manual == null && connected && selection !is VehicleSelectionState.Detecting) show = false
     }
     val profile = profiles.firstOrNull { it.isLastSelected }
-    fun pick(id: Int, replace: Boolean = false) {
+    fun pick(id: Int, replace: Boolean = false, bindVin: Boolean = true) {
         if (choosing) return
         choosing = true
         scope.launch {
             try {
-                if (viewModel.chooseVehicle(id, replace)) {
+                if (viewModel.chooseVehicle(id, replace, bindVin)) {
                     show = false
                     failure = null
                     pendingReplacement = null
@@ -66,7 +66,7 @@ internal fun VehicleSelector(viewModel: ConnectionViewModel, stage: Stage) {
     }
     TextButton(
         onClick = { show = true },
-        enabled = !connected || manual != null,
+        enabled = true,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Text(if (connected && manual != null) "Confirmar veículo conectado"
@@ -76,7 +76,7 @@ internal fun VehicleSelector(viewModel: ConnectionViewModel, stage: Stage) {
         ModalBottomSheet(onDismissRequest = { show = false }) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Selecione seu Fiat", style = MaterialTheme.typography.titleLarge)
+                Text("Selecione o veículo", style = MaterialTheme.typography.titleLarge)
                 manual?.identity?.let { identified ->
                     val vin = identified.vin
                     Text(if (vin != null) "Chassi •••${vin.takeLast(5)} detectado. Confirme o modelo para vincular."
@@ -97,9 +97,14 @@ internal fun VehicleSelector(viewModel: ConnectionViewModel, stage: Stage) {
     pendingReplacement?.let { id ->
         AlertDialog(onDismissRequest = { pendingReplacement = null },
             title = { Text("Trocar o chassi vinculado?") },
-            text = { Text("Este perfil já pertence a outro chassi. Confirme apenas se quiser passar a reconhecer o veículo atual.") },
+            text = { Text("Este perfil já pertence a outro chassi. Troque o vínculo ou use apenas para esta leitura sem alterar o chassi salvo.") },
             confirmButton = { TextButton(onClick = { pick(id, replace = true) }, enabled = !choosing) { Text("Trocar vínculo") } },
-            dismissButton = { TextButton(onClick = { pendingReplacement = null }) { Text("Cancelar") } })
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { pick(id, replace = false, bindVin = false) }, enabled = !choosing) { Text("Usar sem vincular") }
+                    TextButton(onClick = { pendingReplacement = null }) { Text("Cancelar") }
+                }
+            })
     }
 }
 

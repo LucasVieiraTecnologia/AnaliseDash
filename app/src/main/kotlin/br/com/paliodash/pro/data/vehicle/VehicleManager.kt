@@ -24,10 +24,20 @@ internal class VehicleManager(private val dao: PalioDao) {
         }
     }
 
-    suspend fun confirm(vehicleId: Int, replace: Boolean = false): Boolean {
-        val identity = (selection.value as? VehicleSelectionState.ManualSelectionRequired)?.identity
-        if (replace && identity?.vin != null) dao.replaceVehicleVin(vehicleId, identity.vin)
-        else if (!dao.selectVehicle(vehicleId, identity?.vin)) return false
+    suspend fun confirm(vehicleId: Int, replace: Boolean = false, bindVin: Boolean = true): Boolean {
+        val current = selection.value
+        val identity = when (current) {
+            is VehicleSelectionState.ManualSelectionRequired -> current.identity
+            is VehicleSelectionState.AutoDetected -> current.identity
+            is VehicleSelectionState.Confirmed -> current.identity
+            else -> null
+        }
+        val manual = current is VehicleSelectionState.ManualSelectionRequired
+        when {
+            !manual || !bindVin -> if (!dao.selectVehicleWithoutVin(vehicleId)) return false
+            replace && identity?.vin != null -> dao.replaceVehicleVin(vehicleId, identity.vin)
+            else -> if (!dao.selectVehicle(vehicleId, identity?.vin)) return false
+        }
         selection.value = VehicleSelectionState.Confirmed(vehicleId, identity)
         return true
     }

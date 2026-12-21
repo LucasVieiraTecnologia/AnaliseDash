@@ -118,7 +118,7 @@ internal class Anthropic(context: Context) {
 
     companion object {
         private val SYSTEM_RULES = """
-            Você analisa telemetria automotiva Fiat em português do Brasil. Use apenas o perfil identificado e a
+            Você analisa telemetria automotiva OBD-II em português do Brasil. Use apenas o perfil identificado e a
             referência técnica fornecida. Copie veiculo exatamente em veiculo_analisado. Separe observação, referência,
             hipótese e teste. Campo faltante significa indisponível. Sem amostras suficientes indique ATENCAO por
             evidência insuficiente. Não use relatos como limites, não conclua percentual real de etanol pelos trims

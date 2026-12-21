@@ -94,6 +94,7 @@ import br.com.paliodash.pro.data.bluetooth.AdapterCandidate
 import br.com.paliodash.pro.data.bluetooth.hasPermission
 import br.com.paliodash.pro.data.radar.RadarCatalog
 import br.com.paliodash.pro.domain.MonitorState
+import br.com.paliodash.pro.domain.ObdProtocolMode
 import androidx.compose.ui.graphics.Color as ComposeColor
 import br.com.paliodash.pro.domain.Stage
 import kotlinx.coroutines.delay
@@ -535,6 +536,18 @@ private fun ConnectionScreen(
                                 if (advanced) {
                                     Text("Android ${Build.VERSION.RELEASE} · BLE ${if (hasBle) "disponível" else "não declarado"} · " +
                                         "Clássico ${if (hasClassic) "disponível" else "não declarado"}")
+                                    Text("Protocolo OBD-II", style = MaterialTheme.typography.titleSmall)
+                                    Text("Use Automático na maioria dos carros. Para Fiat Palio Fire / K-Line, se precisar, teste KWP2000 rápido ou 5-baud.",
+                                        style = MaterialTheme.typography.bodySmall)
+                                    ObdProtocolMode.entries.forEach { mode ->
+                                        val active = settings.protocolMode == mode
+                                        OutlinedButton(
+                                            onClick = { viewModel.setProtocolMode(mode) },
+                                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                        ) {
+                                            Text(if (active) "✓ ${mode.label}" else mode.label)
+                                        }
+                                    }
                                     OutlinedButton(onClick = { withPermission(BluetoothAction.PAIRED) }, modifier = actionModifier()) {
                                         Text("Listar scanners clássicos pareados")
                                     }
@@ -695,7 +708,7 @@ private fun ConnectionStatus(state: MonitorState, searching: Boolean = false, mi
                     Text("Nova tentativa em ${((deadline - now).coerceAtLeast(0) + 999) / 1_000} s")
                 }
                 if (state.stage == Stage.RETRY || state.stage == Stage.ERROR) {
-                    Text("Confira a ignição e se outro app está usando o scanner.",
+                    Text("Confira se a ignição está ligada (painel aceso ou motor ligado) e se nenhum outro app está conectado ao scanner.",
                         style = MaterialTheme.typography.bodySmall)
                 }
             }

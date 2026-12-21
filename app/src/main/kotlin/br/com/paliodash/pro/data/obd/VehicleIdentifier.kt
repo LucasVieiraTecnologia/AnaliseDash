@@ -48,7 +48,7 @@ internal object VehicleIdentifier {
 }
 
 /** At most one optional OBD request per pass through the telemetry loop. */
-internal class VehicleIdentification(private val protocol: String?) {
+internal class VehicleIdentification(private val protocol: String?, private val legacyBus: Boolean = false) {
     private enum class Step { SUPPORTED, VIN, CALIBRATION }
 
     private var step = Step.SUPPORTED
@@ -58,7 +58,8 @@ internal class VehicleIdentification(private val protocol: String?) {
 
     suspend fun advance(command: suspend (String, Long) -> ElmReply?): VehicleIdentity? = when (step) {
         Step.SUPPORTED -> {
-            val supported = command("0900", 2_000)?.takeIf { it.fault == null }
+            val timeout = if (legacyBus) 4_500L else 2_000L
+            val supported = command("0900", timeout)?.takeIf { it.fault == null }
                 ?.let { ElmParser.supportedPids(it, 0x00, responseMode = 0x49) }
             calibrationSupported = supported == null || 0x04 in supported
             if (supported == null || 0x02 in supported) {
@@ -69,11 +70,13 @@ internal class VehicleIdentification(private val protocol: String?) {
             }
         }
         Step.VIN -> {
-            val vin = command("0902", 2_400)?.takeIf { it.fault == null }?.let(VehicleIdentifier::vin)
+            val timeout = if (legacyBus) 5_000L else 2_400L
+            val vin = command("0902", timeout)?.takeIf { it.fault == null }?.let(VehicleIdentifier::vin)
             if (vin != null) VehicleIdentity(vin, emptyList(), protocol) else tryCalibration()
         }
         Step.CALIBRATION -> {
-            val ids = command("0904", 2_000)?.takeIf { it.fault == null }
+            val timeout = if (legacyBus) 4_500L else 2_000L
+            val ids = command("0904", timeout)?.takeIf { it.fault == null }
                 ?.let(VehicleIdentifier::calibration).orEmpty()
             VehicleIdentity(null, ids, protocol)
         }
