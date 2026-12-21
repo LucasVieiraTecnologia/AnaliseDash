@@ -93,6 +93,7 @@ dependencies {
     implementation(libs.androidx.room.runtime)
     ksp(libs.androidx.room.compiler)
 
+    implementation(libs.androidx.car.app)
     implementation(libs.androidx.car.app.projected)
 
     testImplementation(libs.junit)
