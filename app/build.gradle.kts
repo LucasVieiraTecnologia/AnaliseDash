@@ -35,6 +35,13 @@ android {
 
     signingConfigs {
         named("debug") {
+            val ciKeystore = System.getenv("DEBUG_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }?.let(::file)?.takeIf { it.isFile }
+            if (ciKeystore != null) {
+                storeFile = ciKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
             enableV1Signing = true
             enableV2Signing = true
             enableV3Signing = true

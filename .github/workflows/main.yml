@@ -34,9 +34,11 @@ jobs:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            mkdir -p "$HOME/.android"
-            printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 -d > "$HOME/.android/debug.keystore"
-            echo "Persistent debug keystore restored."
+            KS_PATH="${RUNNER_TEMP}/ci-debug.keystore"
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 -d > "$KS_PATH"
+            echo "DEBUG_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+            echo "Persistent debug keystore restored at $KS_PATH"
+            keytool -list -v -keystore "$KS_PATH" -storepass android -alias androiddebugkey | grep -E "Alias|SHA256|Valid"
           else
             echo "WARNING: DEBUG_KEYSTORE_BASE64 secret not set; using ephemeral debug keystore."
           fi
@@ -54,6 +56,11 @@ jobs:
         run: |
           ./gradlew -PparallelPackage=true :app:assembleDebug --no-daemon --stacktrace
           cp app/build/outputs/apk/debug/app-debug.apk dist/DadoInteligenteDash-0.9.0-preview-debug.apk
+
+      - name: Verify APK signing fingerprint
+        run: |
+          keytool -printcert -jarfile dist/DadoInteligenteDash-0.9.0-debug.apk | grep -E "SHA256|Valid"
+          keytool -printcert -jarfile dist/DadoInteligenteDash-0.9.0-preview-debug.apk | grep -E "SHA256|Valid"
 
       - name: Upload APKs
         uses: actions/upload-artifact@v7
