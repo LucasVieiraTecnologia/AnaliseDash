@@ -108,6 +108,7 @@ class ObdForegroundService : Service() {
                         evidence = { monitor.evidence.value = it },
                     ),
                     protocolMode = { monitor.settings.value.protocolMode },
+                    preferLegacyFirst = { monitor.computer.selectedId.value in setOf(1, 2) },
                 )
             } catch (stopped: ObdConnectionStopped) {
                 finishWithError(owner, stopped.message ?: "O scanner encerrou a sessão de leitura.")

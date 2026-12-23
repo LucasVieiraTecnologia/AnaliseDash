@@ -61,4 +61,25 @@ class SessionTest {
         assertNull(normalizedKey(key.drop(1)))
         assertNull(normalizedKey("z".repeat(32)))
     }
+    @Test fun fourDigitPinAndHexKeyDerivation() {
+        assertEquals("4821", normalizedPin(" 48 21 "))
+        assertNull(normalizedPin("482"))
+        assertNull(normalizedPin("48219"))
+        assertNull(normalizedPin("48a1"))
+        val pinKey = mirrorKeyFromCode("4821")
+        assertNotNull(pinKey)
+        assertEquals(16, pinKey!!.size)
+        assertArrayEquals(pinKey, mirrorKeyFromCode("48 21"))
+        val hex = "0123abcd".repeat(4)
+        val hexKey = mirrorKeyFromCode(hex)
+        assertNotNull(hexKey)
+        assertEquals(16, hexKey!!.size)
+        assertNull(mirrorKeyFromCode("invalid"))
+    }
+    @Test fun simulationMirrorRequiresExplicitOptIn() {
+        val sim = health.copy(simulation = true)
+        assertEquals(LinkStep.WIFI_NO_OBD, sim.forMirror(Stage.SIMULATION, 0).mirrorStep())
+        assertEquals(LinkStep.WIFI, sim.forMirror(Stage.SIMULATION, 0, allowSimulation = true).mirrorStep())
+        assertEquals(LinkStep.STALE, sim.forMirror(Stage.SIMULATION, 2501, allowSimulation = true).mirrorStep())
+    }
 }

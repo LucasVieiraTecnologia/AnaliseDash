@@ -27,19 +27,37 @@ internal enum class Protocol(
 internal class ProbeTimedOut(val failedProtocol: Protocol, cause: ElmTimeout) : IOException(cause.message, cause)
 
 internal object ElmInitialization {
-    fun protocolOrder(mode: ObdProtocolMode = ObdProtocolMode.AUTO): List<Protocol> = when (mode) {
-        ObdProtocolMode.AUTO -> listOf(
-            Protocol.AUTO,
-            Protocol.KWP_FAST,
-            Protocol.KWP_5BAUD,
-            Protocol.ISO_9141,
-            Protocol.CAN_11_500,
-            Protocol.CAN_29_500,
-            Protocol.CAN_11_250,
-            Protocol.CAN_29_250,
-            Protocol.J1850_VPW,
-            Protocol.J1850_PWM,
-        )
+    fun protocolOrder(
+        mode: ObdProtocolMode = ObdProtocolMode.AUTO,
+        preferLegacyFirst: Boolean = false,
+    ): List<Protocol> = when (mode) {
+        ObdProtocolMode.AUTO -> if (preferLegacyFirst) {
+            listOf(
+                Protocol.KWP_FAST,
+                Protocol.KWP_5BAUD,
+                Protocol.ISO_9141,
+                Protocol.AUTO,
+                Protocol.CAN_11_500,
+                Protocol.CAN_29_500,
+                Protocol.CAN_11_250,
+                Protocol.CAN_29_250,
+                Protocol.J1850_VPW,
+                Protocol.J1850_PWM,
+            )
+        } else {
+            listOf(
+                Protocol.AUTO,
+                Protocol.KWP_FAST,
+                Protocol.KWP_5BAUD,
+                Protocol.ISO_9141,
+                Protocol.CAN_11_500,
+                Protocol.CAN_29_500,
+                Protocol.CAN_11_250,
+                Protocol.CAN_29_250,
+                Protocol.J1850_VPW,
+                Protocol.J1850_PWM,
+            )
+        }
         ObdProtocolMode.KWP_FAST -> listOf(Protocol.KWP_FAST, Protocol.KWP_5BAUD, Protocol.ISO_9141, Protocol.AUTO)
         ObdProtocolMode.KWP_5BAUD -> listOf(Protocol.KWP_5BAUD, Protocol.KWP_FAST, Protocol.ISO_9141, Protocol.AUTO)
         ObdProtocolMode.ISO_9141 -> listOf(Protocol.ISO_9141, Protocol.KWP_5BAUD, Protocol.KWP_FAST, Protocol.AUTO)
@@ -87,7 +105,7 @@ internal object ElmInitialization {
             if (index > 0) {
                 elm.command("ATPC", 1_500)
                 // ISO 14230 W5 bus-idle pause so K-Line ECUs reset cleanly before the next init pulse.
-                settlePause(350)
+                settlePause(1_200)
             }
             probe(elm, protocol)?.let { return it }
         }

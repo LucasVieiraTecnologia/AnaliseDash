@@ -13,6 +13,8 @@ import br.com.paliodash.pro.domain.ObdEvidence
 import br.com.paliodash.pro.service.TripMonitor
 import br.com.paliodash.pro.service.RadarMonitor
 import br.com.paliodash.pro.data.mirror.HealthMirror
+import br.com.paliodash.pro.data.mirror.WebCarState
+import br.com.paliodash.pro.domain.instruments
 import dagger.hilt.android.HiltAndroidApp
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -71,10 +73,42 @@ internal class MonitorContainer @Inject constructor(@param:ApplicationContext pr
     val diagnosisQueue = DiagnosisQueue(context, database.dao(), ApiKeyStore(context))
     val anthropic = Anthropic(context)
     val computer = TripMonitor(context, scope, telemetry, database.dao(), vehicle, evidence, inspectionRequest, diagnosisQueue)
-    val mirror = HealthMirror(context, scope) {
-        val sample = computer.state.value
-        sample.health.forMirror(telemetry.state.value.stage, SystemClock.elapsedRealtime() - sample.refreshedAtMs)
-    }
+    val mirror = HealthMirror(
+        context = context,
+        scope = scope,
+        webState = {
+            val sample = computer.state.value
+            val stage = telemetry.state.value.stage
+            val mirrored = sample.health.forMirror(stage, SystemClock.elapsedRealtime() - sample.refreshedAtMs, allowSimulation = true)
+            val radarState = (context.applicationContext as? PalioDashApp)?.radar?.state?.value
+            val data = mirrored.instruments(radarState?.gpsSpeedKmh)
+            val approach = radarState?.approach
+            WebCarState(
+                speedKmh = data.speed,
+                speedSource = if (data.gps) "GPS" else "ECU",
+                rpm = data.rpm,
+                coolantC = data.temperature,
+                voltageV = data.voltage,
+                instantKmL = mirrored.eco?.instant,
+                hourlyLh = mirrored.eco?.hourly,
+                averageKmL = mirrored.eco?.average,
+                tripKm = mirrored.eco?.km,
+                level = mirrored.level.name,
+                levelLabel = mirrored.level.label,
+                reason = mirrored.reason,
+                simulation = mirrored.simulation,
+                radarText = approach?.let {
+                    val limit = it.point.limitKmh?.let { v -> " · Limite $v km/h" }.orEmpty()
+                    "${it.point.type.label} · ${it.distanceMeters} m$limit"
+                },
+                radarOverLimit = approach?.overLimit == true,
+            )
+        },
+        health = {
+            val sample = computer.state.value
+            sample.health.forMirror(telemetry.state.value.stage, SystemClock.elapsedRealtime() - sample.refreshedAtMs, allowSimulation = true)
+        },
+    )
     private val mutableSettings = MutableStateFlow(loadSettings())
     val settings = mutableSettings.asStateFlow()
     private var demoJob: Job? = null

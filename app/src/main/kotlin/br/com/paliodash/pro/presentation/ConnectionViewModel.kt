@@ -230,6 +230,12 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
         simulate(false)
     }
 
+    fun connectMirrorAuto(code: String) {
+        if (state.value.realSessionActive || !mirror.connectAutomatically(code)) return
+        stopScan()
+        simulate(false)
+    }
+
     fun simulate(enabled: Boolean) {
         if (enabled) stopScan()
         monitor.setSimulation(enabled)

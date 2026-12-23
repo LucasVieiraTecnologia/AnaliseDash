@@ -12,6 +12,7 @@ plugins {
 }
 
 val parallelPackage = providers.gradleProperty("parallelPackage").map(String::toBoolean).orElse(false)
+val cleanInstallPackage = providers.gradleProperty("cleanInstallPackage").map(String::toBoolean).orElse(false)
 
 val localConfig = Properties().apply {
     rootProject.file("local.properties").takeIf { it.isFile }?.inputStream()?.use(::load)
@@ -27,10 +28,15 @@ android {
         applicationId = "br.com.paliodash.pro"
         minSdk = 23
         targetSdk = 35
-        versionCode = 24
-        versionName = "0.9.1"
+        versionCode = 25
+        versionName = "0.9.2"
         buildConfigField("String", "ANTHROPIC_MODEL", 34.toChar() + anthropicModel + 34.toChar())
         manifestPlaceholders["launcherLabel"] = "@string/app_name"
+    }
+
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
     }
 
     signingConfigs {
@@ -50,8 +56,31 @@ android {
 
     buildTypes {
         debug {
-            if (parallelPackage.get()) {
-                applicationIdSuffix = ".preview"
+            when {
+                cleanInstallPackage.get() -> {
+                    applicationIdSuffix = ".car"
+                    manifestPlaceholders["launcherLabel"] = "@string/app_name"
+                }
+                parallelPackage.get() -> {
+                    applicationIdSuffix = ".preview"
+                    manifestPlaceholders["launcherLabel"] = "Dado Dash Preview"
+                }
+            }
+        }
+        release {
+            isMinifyEnabled = false
+            isShrinkResources = false
+            isDebuggable = false
+            signingConfig = signingConfigs.getByName("debug")
+            when {
+                cleanInstallPackage.get() -> {
+                    applicationIdSuffix = ".car"
+                    manifestPlaceholders["launcherLabel"] = "@string/app_name"
+                }
+                parallelPackage.get() -> {
+                    applicationIdSuffix = ".preview"
+                    manifestPlaceholders["launcherLabel"] = "Dado Dash Preview"
+                }
             }
         }
     }

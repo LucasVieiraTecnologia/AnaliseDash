@@ -31,8 +31,8 @@ data class ElmReply(val lines: List<String>, val fault: ElmFault?) {
 
 object ElmParser {
     private val space = Regex("\\s+")
-    private val searching = Regex("^SEARCHING\\.{1,3}\\s*")
-    private val busInitOk = Regex("^BUS\\s*INIT:?\\s*\\.{0,3}\\s*OK\\s*")
+    private val searching = Regex("^SEARCHING\\.*\\s*")
+    private val busInitOk = Regex("^BUS\\s*INIT:?\\s*\\.*\\s*OK\\s*")
     private val lineIndex = Regex("^[0-9A-F]{1,2}:")
     private val voltage = Regex("^(\\d+(?:[.,]\\d+)?)\\s*V$")
     private val hexBytes = Regex("(?:[0-9A-F]{2})+")
@@ -44,6 +44,7 @@ object ElmParser {
             .map { it.trim().replaceFirst(searching, "").replaceFirst(busInitOk, "").trim() }
             .filter { it.isNotEmpty() && it.replace(space, "") != echo }
             .filterNot { it.startsWith("BUS INIT") && it.endsWith("OK") && !it.endsWith("NOT OK") }
+            .filterNot { it.startsWith("BUS INIT") && !it.contains("ERROR") && !it.endsWith("NOT OK") && it.trimEnd('.', ' ', ':') == "BUS INIT" }
             .toList()
         val hasValidFrame = hasValidObdFrame(lines)
         val fault = when {
@@ -54,7 +55,7 @@ object ElmParser {
             lines.any { it.contains("STOPPED") } -> ElmFault.STOPPED
             lines.any { it.startsWith("BUS INIT") && (it.contains("ERROR") || it.endsWith("NOT OK")) } ->
                 ElmFault.INIT_FAILED
-            !hasValidFrame && lines.any { it.contains("DATA ERROR") || it == "<DATA ERROR" } -> ElmFault.DATA_ERROR
+            !hasValidFrame && lines.any { it.contains("DATA ERROR") || it == "<DATA ERROR" || it.contains("RX ERROR") } -> ElmFault.DATA_ERROR
             !hasValidFrame && lines.any { it.contains("NO DATA") } -> ElmFault.NO_DATA
             lines.any { it == "?" } -> ElmFault.UNKNOWN_COMMAND
             else -> null
@@ -205,7 +206,7 @@ internal class ElmSession(private val link: ElmLink, private val commandGapMs: L
     private companion object {
         val mode01 = Regex("01[0-9A-F]{2}")
         val allowedCommands = setOf(
-            "ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATAT1", "ATM0",
+            "ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATAT0", "ATAT1", "ATM0",
             "ATTP0", "ATTP1", "ATTP2", "ATTP3", "ATTP4", "ATTP5", "ATTP6", "ATTP7", "ATTP8", "ATTP9", "ATTPA",
             "ATPC", "ATDP", "ATDPN", "ATRV",
             "03", "07", "0900", "0902", "0904", "020500", "020B00", "020C00", "020D00",

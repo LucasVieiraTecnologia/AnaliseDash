@@ -88,65 +88,257 @@ private fun HealthMetric(label: String, reading: HealthReading?, unit: String, m
 }
 
 @Composable
-internal fun MirrorPanel(viewModel: ConnectionViewModel, obdActive: Boolean) {
+internal fun MirrorPanel(viewModel: ConnectionViewModel, obdActive: Boolean, forceExpanded: Boolean = false) {
     val mirror = viewModel.mirror
     val share by mirror.share.collectAsStateWithLifecycle()
     val remote by mirror.remote.collectAsStateWithLifecycle()
+    val receiving by mirror.receiving.collectAsStateWithLifecycle()
     val message by mirror.message.collectAsStateWithLifecycle()
+    val projecting by br.com.paliodash.pro.car.DashCarAppService.projecting.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable(forceExpanded) { mutableStateOf(forceExpanded) }
+    var showManual by rememberSaveable { mutableStateOf(false) }
+    var pinInput by rememberSaveable { mutableStateOf(mirror.lastPin()) }
     var ip by rememberSaveable { mutableStateOf(mirror.lastIp()) }
     var key by remember { mutableStateOf("") }
     var copyNote by remember { mutableStateOf<String?>(null) }
-    val active = share != null || remote != null
+    var autoNote by remember { mutableStateOf<String?>(null) }
+    val active = share != null || remote != null || receiving
 
-    if (!active) {
-        OutlinedButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-            Text(if (expanded) "Ocultar espelho Wi-Fi" else "Espelho Wi-Fi")
+    if (!active && !expanded) {
+        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+            Text("Transferir para o Carro (CarPlay / Multimídia)")
         }
-        if (!expanded) return
+        return
     }
 
-    Text("Conecte a central ao ponto de acesso do Galaxy ou use a mesma rede Wi-Fi. Só o Galaxy se conecta ao scanner. O espelho inclui consumo, percurso e preço do combustível.")
-    share?.let {
-        val grouped = it.key.chunked(4).joinToString(" ")
-        Text("IP do Galaxy · ${it.address}")
-        SelectionContainer { Text(grouped) }
-        OutlinedButton(onClick = {
-            copyNote = if (copySensitiveText(context, "Chave do espelho", grouped)) "Chave copiada." else "Não foi possível copiar."
-        }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Copiar chave") }
-        copyNote?.let { note -> Text(note, style = MaterialTheme.typography.bodySmall) }
-    }
-    if (active) {
-        OutlinedButton(onClick = { copyNote = null; mirror.stop() }, modifier = Modifier.heightIn(min = 48.dp)) {
-            Text("Encerrar espelho")
-        }
-    } else {
-        OutlinedButton(enabled = obdActive, onClick = { copyNote = null; mirror.startSharing() },
-            modifier = Modifier.heightIn(min = 48.dp)) { Text("Compartilhar neste Galaxy") }
-        OutlinedTextField(ip, { ip = it }, singleLine = true, label = { Text("IP exibido no Galaxy") },
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                autoCorrectEnabled = false, keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri),
-            modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(key, { key = it.take(64) }, singleLine = true, label = { Text("Chave do espelho") },
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                autoCorrectEnabled = false, keyboardType = androidx.compose.ui.text.input.KeyboardType.Ascii),
-            supportingText = { Text("${key.count { it.isLetterOrDigit() }}/32 caracteres · espaços são aceitos") },
-            modifier = Modifier.fillMaxWidth())
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(enabled = !obdActive && ip.isNotBlank() && key.isNotBlank(),
-                onClick = { viewModel.receiveMirror(ip, key) },
-                modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Receber na central")
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Transferir para o Carro",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                if (!active) {
+                    androidx.compose.material3.TextButton(onClick = { expanded = false }) { Text("Fechar") }
+                }
             }
-            OutlinedButton(enabled = !obdActive, onClick = {
-                readClipboardText(context)?.let { key = it.take(64) }
-            }, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Colar chave")
+
+            // Section 1: Android Auto / Zlink ("CarPlay" da multimídia)
+            androidx.compose.material3.Surface(
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Android Auto / Zlink (tela do carro)",
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        if (projecting) "Conectado — painel ativo na tela do carro"
+                        else "Aguardando conexão com o Android Auto / Zlink",
+                        color = if (projecting) Color(0xFF50F2C2) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        "1. No Android Auto do celular, toque 10x em Versão para ativar Opções do desenvolvedor.\n" +
+                            "2. Marque \"Fontes desconhecidas\" (só 1 vez) e conecte ao carro (cabo ou sem fio / Zlink).",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val opened = runCatching {
+                                context.startActivity(android.content.Intent("com.google.android.projection.gearhead.SETTINGS"))
+                            }.isSuccess || runCatching {
+                                context.startActivity(
+                                    android.content.Intent(
+                                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        android.net.Uri.parse("package:com.google.android.projection.gearhead"),
+                                    ),
+                                )
+                            }.isSuccess || runCatching {
+                                context.startActivity(android.content.Intent(android.provider.Settings.ACTION_SETTINGS))
+                            }.isSuccess
+                            autoNote = if (opened) null else "Abra Android Auto nas configurações do celular."
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) {
+                        Text("Abrir Android Auto no celular")
+                    }
+                    autoNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
+                }
+            }
+
+            // Section 2: Direct Wi-Fi / Hotspot (1-tap PIN + browser view)
+            androidx.compose.material3.Surface(
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Sem fio direto · Celular → Central (1 toque)",
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        "Conecte a central ao roteador (Hotspot) do Galaxy ou à mesma rede Wi-Fi. Funciona antes de ligar o carro, com OBD ao vivo ou no simulador.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+
+                    share?.let { current ->
+                        androidx.compose.material3.Surface(
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                            color = Color(0xFF103130),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("PIN do Carro", style = MaterialTheme.typography.labelMedium)
+                                        Text(
+                                            current.pin,
+                                            style = MaterialTheme.typography.headlineLarge,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color(0xFF50F2C2),
+                                            letterSpacing = 6.sp,
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { copyNote = null; mirror.regeneratePin() },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) { Text("Trocar PIN") }
+                                }
+                                SelectionContainer {
+                                    Text("IP do Galaxy · ${current.address}", style = MaterialTheme.typography.bodyMedium)
+                                }
+                                Text(
+                                    "Abrir no navegador da multimídia (sem instalar APK):",
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                                SelectionContainer {
+                                    Text(
+                                        current.webUrl,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        copyNote = if (copySensitiveText(context, "Link do painel", current.webUrl)) {
+                                            "Link copiado."
+                                        } else {
+                                            "Não foi possível copiar."
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                ) { Text("Copiar link") }
+                                copyNote?.let { note -> Text(note, style = MaterialTheme.typography.bodySmall) }
+                            }
+                        }
+                    }
+
+                    if (active) {
+                        OutlinedButton(
+                            onClick = { copyNote = null; mirror.stop() },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) {
+                            Text(if (share != null) "Encerrar transmissão" else "Encerrar conexão")
+                        }
+                    } else {
+                        androidx.compose.material3.Button(
+                            onClick = { copyNote = null; mirror.startSharing() },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                        ) {
+                            Text("Transmitir painel deste celular")
+                        }
+
+                        androidx.compose.material3.HorizontalDivider()
+
+                        Text(
+                            "Receber nesta central multimídia",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        OutlinedTextField(
+                            value = pinInput,
+                            onValueChange = { value -> pinInput = value.filter { it.isDigit() }.take(4) },
+                            singleLine = true,
+                            label = { Text("PIN de 4 dígitos exibido no Galaxy") },
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                autoCorrectEnabled = false,
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        androidx.compose.material3.Button(
+                            enabled = !obdActive && pinInput.length == 4,
+                            onClick = { viewModel.connectMirrorAuto(pinInput) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                        ) {
+                            Text("Conectar ao Galaxy automaticamente (1 toque)")
+                        }
+
+                        OutlinedButton(
+                            onClick = { showManual = !showManual },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) {
+                            Text(if (showManual) "Ocultar conexão manual" else "Conexão manual por IP / chave de 32 caracteres")
+                        }
+                        if (showManual) {
+                            OutlinedTextField(
+                                ip,
+                                { ip = it },
+                                singleLine = true,
+                                label = { Text("IP exibido no Galaxy") },
+                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                    autoCorrectEnabled = false,
+                                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                key,
+                                { key = it.take(64) },
+                                singleLine = true,
+                                label = { Text("PIN ou chave de 32 caracteres") },
+                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                    autoCorrectEnabled = false,
+                                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Ascii,
+                                ),
+                                supportingText = { Text("${key.count { it.isLetterOrDigit() }} caracteres · PIN de 4 dígitos ou chave de 32") },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    enabled = !obdActive && ip.isNotBlank() && key.isNotBlank(),
+                                    onClick = { viewModel.receiveMirror(ip, key) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text("Receber na central")
+                                }
+                                OutlinedButton(
+                                    enabled = !obdActive,
+                                    onClick = { readClipboardText(context)?.let { key = it.take(64) } },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text("Colar chave")
+                                }
+                            }
+                        }
+                    }
+
+                    message?.let { Text(it, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall) }
+                }
             }
         }
     }
-    message?.let { Text(it, color = MaterialTheme.colorScheme.tertiary) }
 }
 
 @Composable

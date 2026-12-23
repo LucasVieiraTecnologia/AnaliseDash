@@ -36,7 +36,10 @@ private class ProObdSession(val hooks: ProObdHooks) {
         if (text in blocked) return null
         return try {
             val reply = elm.command(text, timeout)
-            if (reply.vehicleLinkInterrupted) throw IOException("A ECU perdeu a comunicação durante o diagnóstico.")
+            if (reply.vehicleLinkInterrupted) {
+                blocked += text
+                return null
+            }
             reply
         } catch (e: ElmTimeout) {
             // A late prompt could corrupt the next command. The transport is reopened and remaining probes are tried.
@@ -45,14 +48,14 @@ private class ProObdSession(val hooks: ProObdHooks) {
         }
     }
 
-    suspend fun identify(elm: ElmSession, identification: VehicleIdentification): VehicleIdentity? {
+    suspend fun identify(elm: ElmSession, identification: VehicleIdentification, legacyBus: Boolean = false): VehicleIdentity? {
         if (identificationUnavailable) return identification.unavailable()
         return identification.advance { name, timeout ->
             try {
                 optional(elm, name, timeout)
             } catch (error: IOException) {
-                // A missing bitmap may be specific to a legacy ECU; the new link can try the VIN directly.
-                if (name != "0900" || error !is ElmTimeout) identificationUnavailable = true
+                // On legacy K-Line ECUs a 0900 timeout indicates Mode 09 is unsupported; avoid extra drops.
+                if (legacyBus || name != "0900" || error !is ElmTimeout) identificationUnavailable = true
                 throw error
             }
         }
@@ -87,6 +90,7 @@ internal class LiveObd(
         diagnostics: (DiagnosticSnapshot) -> Unit,
         hooks: ProObdHooks = ProObdHooks(),
         protocolMode: () -> ObdProtocolMode = { ObdProtocolMode.AUTO },
+        preferLegacyFirst: () -> Boolean = { false },
     ) {
         val pro = ProObdSession(hooks)
         var transport: BluetoothKind? = null
@@ -108,7 +112,7 @@ internal class LiveObd(
                     preferredProtocol = protocol
                     liveSince = nowMs()
                 }
-                val baseOrder = ElmInitialization.protocolOrder(protocolMode())
+                val baseOrder = ElmInitialization.protocolOrder(protocolMode(), preferLegacyFirst())
                 val pinned = preferredProtocol
                 var remaining = if (pinned != null) {
                     listOf(pinned) + baseOrder.filter { it != pinned }
@@ -127,13 +131,13 @@ internal class LiveObd(
                             if (remaining.isEmpty()) throw timeout
                             reopens++
                             // A late prompt may still be queued. Reopen a clean link for the next protocol.
-                            pause(1_000)
+                            pause(1_500)
                         } catch (silent: NoInitialPidReadingsException) {
                             if (liveSince != null || reopens >= MAX_PROTOCOL_REOPENS) throw silent
                             remaining = remainingAfter(remaining, silent.protocol)
                             if (remaining.isEmpty()) throw silent
                             reopens++
-                            pause(1_000)
+                            pause(1_500)
                         }
                     }
                 } catch (error: ObdConnectionStopped) {
@@ -209,6 +213,12 @@ internal class LiveObd(
     ) {
         val support = setup.support
         val legacyBus = setup.isLegacyBus
+        if (legacyBus) {
+            val timing = elm.command("ATAT0", 1_500)
+            if (!timing.isOk && timing.fault != ElmFault.UNKNOWN_COMMAND && timing.vehicleLinkInterrupted) {
+                throw IOException("A ECU perdeu a comunicação ao ajustar o tempo K-Line.")
+            }
+        }
         val pidTimeoutMs = if (legacyBus) 5_500L else 2_500L
         val silenceLimitMs = if (legacyBus) 25_000L else 15_000L
         val signals = Signal.entries.filter(support::accepts)
@@ -287,7 +297,7 @@ internal class LiveObd(
             }
             val identifying = identification
             if (identifying != null) {
-                val identity = pro.identify(elm, identifying)
+                val identity = pro.identify(elm, identifying, legacyBus = legacyBus)
                 if (identity != null) {
                     identification = null
                     pro.hooks.identity?.invoke(identity)
@@ -355,7 +365,7 @@ internal class LiveObd(
         val FREEZE_FIELDS = listOf(5 to "ect_c", 12 to "rpm", 11 to "map_kpa", 13 to "kmh")
         const val INITIAL_BACKOFF = 10_000L
         const val MAX_RETRIES = 3
-        const val MAX_PROTOCOL_REOPENS = 3
+        const val MAX_PROTOCOL_REOPENS = 9
         const val NO_CODE_RESPONSE_DELAY = 300_000L
         val PRIORITY = setOf(Signal.ECT, Signal.RPM, Signal.SPEED)
     }
