@@ -68,6 +68,8 @@ data class MonitorState(
         }
 }
 
+internal const val ELM_TRACE_LIMIT = 120
+
 /** Session changes and write operations are confined to the Android main dispatcher. */
 class TelemetryRepository {
     private var generation = 0L
@@ -101,7 +103,7 @@ class TelemetryRepository {
     internal fun appendTrace(session: Long, entry: String) {
         if (session != generation) return
         val current = mutableElmTrace.value
-        mutableElmTrace.value = (current + entry).takeLast(30)
+        mutableElmTrace.value = (current + entry).takeLast(ELM_TRACE_LIMIT)
     }
 
     internal fun publishDiagnostics(session: Long, snapshot: DiagnosticSnapshot) {

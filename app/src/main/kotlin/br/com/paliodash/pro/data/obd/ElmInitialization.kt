@@ -11,11 +11,12 @@ internal enum class Protocol(
     val label: String,
     val probeTimeoutMs: Long,
     val legacyBus: Boolean,
+    val retryTimeoutMs: Long? = null,
 ) {
     AUTO("ATTP0", "Automático", 16_000L, false),
-    KWP_FAST("ATTP5", "ISO 14230-4 KWP rápido", 8_000L, true),
-    KWP_5BAUD("ATTP4", "ISO 14230-4 KWP 5-baud", 12_000L, true),
-    ISO_9141("ATTP3", "ISO 9141-2", 12_000L, true),
+    KWP_FAST("ATTP5", "ISO 14230-4 KWP rápido", 8_000L, true, retryTimeoutMs = 12_000L),
+    KWP_5BAUD("ATTP4", "ISO 14230-4 KWP 5-baud", 12_000L, true, retryTimeoutMs = 20_000L),
+    ISO_9141("ATTP3", "ISO 9141-2", 12_000L, true, retryTimeoutMs = 20_000L),
     CAN_11_500("ATTP6", "CAN 11 bits 500 kbps", 5_000L, false),
     CAN_29_500("ATTP7", "CAN 29 bits 500 kbps", 5_000L, false),
     CAN_11_250("ATTP8", "CAN 11 bits 250 kbps", 5_000L, false),
@@ -65,7 +66,7 @@ internal object ElmInitialization {
         ObdProtocolMode.CAN_250 -> listOf(Protocol.CAN_11_250, Protocol.CAN_29_250, Protocol.AUTO)
     }
 
-    private suspend fun configure(elm: ElmSession) {
+    private suspend fun configure(elm: ElmSession, legacyProbe: Boolean = false) {
         val reset = elm.command("ATZ", 5_000)
         if (reset.lines.isEmpty() || reset.fault != null) {
             throw IOException("O adaptador não respondeu corretamente à reinicialização ELM.")
@@ -79,7 +80,8 @@ internal object ElmInitialization {
         for (command in listOf("ATL0", "ATS0", "ATH0")) {
             requireOk(elm, command)
         }
-        for (optional in listOf("ATM0", "ATAT1")) {
+        val timingCommand = if (legacyProbe) "ATAT0" else "ATAT1"
+        for (optional in listOf("ATM0", timingCommand)) {
             val reply = elm.command(optional, 1_500)
             if (!reply.isOk && reply.fault != ElmFault.UNKNOWN_COMMAND) {
                 throw IOException("O adaptador recusou $optional.")
@@ -92,22 +94,27 @@ internal object ElmInitialization {
             elm = elm,
             candidates = if (forceKwp) protocolOrder().drop(1) else protocolOrder(),
             settlePause = {},
+            legacyProbe = forceKwp,
         )
 
     suspend fun negotiate(
         elm: ElmSession,
         candidates: List<Protocol>,
         settlePause: suspend (Long) -> Unit = { delay(it) },
+        legacyProbe: Boolean = false,
+        timeoutOverrides: Map<Protocol, Long> = emptyMap(),
     ): ProtocolSetup {
         val plan = candidates.ifEmpty { protocolOrder() }
-        configure(elm)
+        configure(elm, legacyProbe = legacyProbe)
         for ((index, protocol) in plan.withIndex()) {
             if (index > 0) {
                 elm.command("ATPC", 1_500)
                 // ISO 14230 W5 bus-idle pause so K-Line ECUs reset cleanly before the next init pulse.
                 settlePause(1_200)
             }
-            probe(elm, protocol)?.let { return it }
+            val timeoutMs = timeoutOverrides[protocol] ?: protocol.probeTimeoutMs
+            elm.trace("--- tentativa ${index + 1}/${plan.size}: ${protocol.label} (${protocol.atCommand}, timeout ${timeoutMs}ms) ---")
+            probe(elm, protocol, timeoutMs)?.let { return it }
         }
         throw IOException("A ECU não respondeu aos PIDs OBD. Confira se a ignição está ligada (painel aceso).")
     }
@@ -117,13 +124,17 @@ internal object ElmInitialization {
         if (!result.isOk) throw IOException("O adaptador recusou $command.")
     }
 
-    private suspend fun probe(elm: ElmSession, protocol: Protocol): ProtocolSetup? {
+    private suspend fun probe(
+        elm: ElmSession,
+        protocol: Protocol,
+        timeoutMs: Long = protocol.probeTimeoutMs,
+    ): ProtocolSetup? {
         requireOk(elm, protocol.atCommand)
         val explicitProtocol = protocol != Protocol.AUTO
         return try {
             val reply = elm.command(
                 "0100",
-                protocol.probeTimeoutMs,
+                timeoutMs,
                 tolerateBusError = explicitProtocol,
                 tolerateCanError = true,
             )

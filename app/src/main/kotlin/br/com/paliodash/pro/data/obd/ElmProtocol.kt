@@ -210,6 +210,10 @@ internal class ElmSession(
         reply
     }
 
+    internal fun trace(message: String) {
+        onTrace(message)
+    }
+
     private fun recordTrace(command: String, response: String) {
         if (command == "0902") return
         val compact = response.take(72)
