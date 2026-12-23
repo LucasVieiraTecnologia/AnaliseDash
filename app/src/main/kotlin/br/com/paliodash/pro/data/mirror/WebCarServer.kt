@@ -68,6 +68,8 @@ internal class WebCarServer(
                         }
                     } catch (_: SocketTimeoutException) {
                         // Poll cancellation periodically.
+                    } catch (_: java.io.IOException) {
+                        if (closed.get() || !currentCoroutineContext().isActive) break
                     }
                 }
             } finally {
