@@ -491,6 +491,43 @@ private fun ConnectionScreen(
                             ConnectionTimeline(viewModel)
                             if (remoteHealth == null) ConnectionStatus(status, discovered.searching)
                             else MirrorPanel(viewModel, false, forceExpanded = expandMirror)
+                            val elmTrace by viewModel.elmTrace.collectAsStateWithLifecycle()
+                            if (remoteHealth == null && elmTrace.isNotEmpty()) {
+                                var showTrace by rememberSaveable { mutableStateOf(false) }
+                                var traceCopied by remember { mutableStateOf(false) }
+                                Card(Modifier.fillMaxWidth()) {
+                                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                "Diagnóstico do scanner (${elmTrace.size})",
+                                                Modifier.weight(1f),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                            androidx.compose.material3.TextButton(onClick = { showTrace = !showTrace }) {
+                                                Text(if (showTrace) "Ocultar" else "Ver log ELM")
+                                            }
+                                        }
+                                        if (showTrace) {
+                                            androidx.compose.foundation.text.selection.SelectionContainer {
+                                                Text(
+                                                    elmTrace.joinToString("\n"),
+                                                    fontFamily = FontFamily.Monospace,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    traceCopied = copySensitiveText(context, "Log ELM", elmTrace.joinToString("\n"))
+                                                },
+                                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                            ) {
+                                                Text(if (traceCopied) "Log copiado!" else "Copiar log ELM")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             if (status.stage == Stage.LIVE || remoteHealth != null) {
                                 SignalSummary(visibleHealth)
                                 Button(onClick = { navigate(Destination.DASHBOARD) }, modifier = actionModifier()) {

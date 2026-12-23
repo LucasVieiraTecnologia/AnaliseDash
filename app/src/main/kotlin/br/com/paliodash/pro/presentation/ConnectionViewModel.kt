@@ -125,6 +125,7 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
     }
     internal val driving = monitor.telemetry.driving.asStateFlow()
     internal val diagnostics = monitor.telemetry.diagnostic.asStateFlow()
+    internal val elmTrace = monitor.telemetry.elmTrace
     internal val watchedPid = monitor.requestedPid.asStateFlow()
     internal fun watchPid(pid: Int?) {
         monitor.requestedPid.value = pid

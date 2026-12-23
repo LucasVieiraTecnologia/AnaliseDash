@@ -77,6 +77,7 @@ class TelemetryRepository {
     fun begin(initial: MonitorState): Long {
         generation++
         resetContext()
+        mutableElmTrace.value = emptyList()
         mutableState.value = initial
         return generation
     }
@@ -93,7 +94,15 @@ class TelemetryRepository {
 
     internal val diagnostic = MutableStateFlow(DiagnosticSnapshot())
     internal val driving = MutableStateFlow(DrivingContext())
+    private val mutableElmTrace = MutableStateFlow<List<String>>(emptyList())
+    internal val elmTrace = mutableElmTrace.asStateFlow()
     private var drivingTracker = DrivingTracker()
+
+    internal fun appendTrace(session: Long, entry: String) {
+        if (session != generation) return
+        val current = mutableElmTrace.value
+        mutableElmTrace.value = (current + entry).takeLast(30)
+    }
 
     internal fun publishDiagnostics(session: Long, snapshot: DiagnosticSnapshot) {
         if (session == generation) diagnostic.value = snapshot

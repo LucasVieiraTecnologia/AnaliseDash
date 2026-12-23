@@ -19,7 +19,7 @@ interface ElmLink : Closeable {
 class ElmTimeout(command: String) : IOException("Tempo esgotado em $command")
 
 enum class ElmFault {
-    NO_DATA, STOPPED, UNABLE_TO_CONNECT, INIT_FAILED, BUS_ERROR, BUFFER_FULL, DATA_ERROR, LOW_VOLTAGE_RESET,
+    NO_DATA, STOPPED, UNABLE_TO_CONNECT, INIT_FAILED, BUS_ERROR, CAN_ERROR, BUFFER_FULL, DATA_ERROR, LOW_VOLTAGE_RESET,
     UNKNOWN_COMMAND,
 }
 
@@ -49,12 +49,16 @@ object ElmParser {
         val hasValidFrame = hasValidObdFrame(lines)
         val fault = when {
             lines.any { it.contains("LV RESET") } -> ElmFault.LOW_VOLTAGE_RESET
-            lines.any { it.contains("BUS ERROR") || it.contains("CAN ERROR") } -> ElmFault.BUS_ERROR
+            lines.any { it.contains("BUS ERROR") } -> ElmFault.BUS_ERROR
+            lines.any { it.contains("CAN ERROR") } -> ElmFault.CAN_ERROR
             lines.any { it.contains("BUFFER FULL") } -> ElmFault.BUFFER_FULL
             lines.any { it.contains("UNABLE TO CONNECT") } -> ElmFault.UNABLE_TO_CONNECT
             lines.any { it.contains("STOPPED") } -> ElmFault.STOPPED
-            lines.any { it.startsWith("BUS INIT") && (it.contains("ERROR") || it.endsWith("NOT OK")) } ->
-                ElmFault.INIT_FAILED
+            lines.any {
+                (it.startsWith("BUS INIT") && (it.contains("ERROR") || it.endsWith("NOT OK"))) ||
+                    it.contains("BUS BUSY") ||
+                    it.contains("FB ERROR")
+            } -> ElmFault.INIT_FAILED
             !hasValidFrame && lines.any { it.contains("DATA ERROR") || it == "<DATA ERROR" || it.contains("RX ERROR") } -> ElmFault.DATA_ERROR
             !hasValidFrame && lines.any { it.contains("NO DATA") } -> ElmFault.NO_DATA
             lines.any { it == "?" } -> ElmFault.UNKNOWN_COMMAND
@@ -163,12 +167,21 @@ object ElmParser {
 }
 
 /** One request owns the transport until the ELM prompt. A failed exchange invalidates the stream. */
-internal class ElmSession(private val link: ElmLink, private val commandGapMs: Long = 250) {
+internal class ElmSession(
+    private val link: ElmLink,
+    private val commandGapMs: Long = 250,
+    private val onTrace: (String) -> Unit = {},
+) {
     private val commandLock = Mutex()
     private var synchronized = true
     private var sent = false
 
-    suspend fun command(text: String, timeoutMs: Long): ElmReply = commandLock.withLock {
+    suspend fun command(
+        text: String,
+        timeoutMs: Long,
+        tolerateBusError: Boolean = false,
+        tolerateCanError: Boolean = false,
+    ): ElmReply = commandLock.withLock {
         require(text in allowedCommands || mode01.matches(text)) { "Comando fora do diagnóstico de leitura." }
         check(synchronized) { "Sessão ELM requer nova conexão" }
         if (sent) delay(commandGapMs)
@@ -177,15 +190,30 @@ internal class ElmSession(private val link: ElmLink, private val commandGapMs: L
         val reply = withTimeoutOrNull(timeoutMs) {
             link.write("$text\r".toByteArray(Charsets.US_ASCII))
             ElmParser.parse(text, readPrompt())
-        } ?: throw ElmTimeout(text)
+        } ?: run {
+            recordTrace(text, "TIMEOUT (${timeoutMs}ms)")
+            throw ElmTimeout(text)
+        }
+        recordTrace(text, reply.lines.joinToString(" | ").ifBlank { "(vazio)" })
         when (reply.fault) {
             ElmFault.LOW_VOLTAGE_RESET -> throw ObdConnectionStopped("O adaptador reiniciou por baixa tensão.")
-            ElmFault.BUS_ERROR -> throw ObdConnectionStopped("O adaptador indicou erro no barramento do veículo.")
+            ElmFault.BUS_ERROR -> if (!tolerateBusError) {
+                throw ObdConnectionStopped("O adaptador indicou erro no barramento do veículo.")
+            }
+            ElmFault.CAN_ERROR -> if (!tolerateCanError) {
+                throw ObdConnectionStopped("O adaptador indicou erro no barramento CAN do veículo.")
+            }
             ElmFault.BUFFER_FULL -> throw ObdConnectionStopped("O adaptador sinalizou que o buffer de comunicação encheu.")
             else -> Unit
         }
         synchronized = true
         reply
+    }
+
+    private fun recordTrace(command: String, response: String) {
+        if (command == "0902") return
+        val compact = response.take(72)
+        onTrace("$command -> $compact")
     }
 
     private suspend fun readPrompt(): String {

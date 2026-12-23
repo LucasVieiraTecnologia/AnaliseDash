@@ -248,6 +248,46 @@ class ElmProtocolTest {
     }
 
     @Test
+    fun continuesProbingWhenExplicitProtocolReportsBusOrCanError() = runBlocking {
+        val trace = mutableListOf<String>()
+        val link = TestLink()
+        val session = ElmSession(link, commandGapMs = 0, onTrace = { trace += it })
+        val init = async {
+            ElmInitialization.negotiate(
+                elm = session,
+                candidates = listOf(Protocol.KWP_FAST, Protocol.CAN_11_500, Protocol.AUTO, Protocol.KWP_5BAUD),
+                settlePause = {},
+            )
+        }
+        link.replyInitialization()
+        link.expectAndReply("ATTP5", "OK")
+        link.expectAndReply("0100", "BUS ERROR")
+        link.expectAndReply("ATPC", "OK")
+        link.expectAndReply("ATTP6", "OK")
+        link.expectAndReply("0100", "CAN ERROR")
+        link.expectAndReply("ATPC", "OK")
+        link.expectAndReply("ATTP0", "OK")
+        link.expectAndReply("0100", "CAN ERROR")
+        link.expectAndReply("ATPC", "OK")
+        link.expectAndReply("ATTP4", "OK")
+        link.expectAndReply("0100", "410008100000")
+        link.expectAndReply("ATDPN", "4")
+        val result = init.await()
+        assertEquals(Protocol.KWP_5BAUD, result.protocol)
+        assertTrue(result.isLegacyBus)
+        assertTrue(trace.any { it.startsWith("ATTP5 ->") })
+        assertTrue(trace.any { it.contains("BUS ERROR") })
+        assertTrue(trace.any { it.contains("CAN ERROR") })
+
+        val vinReply = async { session.command("0902", 1_000) }
+        link.expectAndReply("0902", "NO DATA")
+        vinReply.await()
+        assertTrue(trace.none { it.startsWith("0902") })
+        assertEquals(ElmFault.INIT_FAILED, ElmParser.parse("0100", "BUS BUSY").fault)
+        assertEquals(ElmFault.INIT_FAILED, ElmParser.parse("0100", "FB ERROR").fault)
+    }
+
+    @Test
     fun wrapsFallbackPidTimeoutInProbeTimedOut() = runBlocking {
         val link = TestLink()
         val init = async {
