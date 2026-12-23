@@ -379,7 +379,7 @@ class ElmProtocolTest {
         }
         link.replyInitialization(timingCommand = "ATAT0")
         link.expectAndReply("ATTP5", "OK")
-        link.expectAndReply("0100", "NO DATA")
+        link.expectAndReply("0100", "UNABLE TO CONNECT")
         link.expectAndReply("ATPC", "OK")
         link.expectAndReply("ATTP4", "OK")
         link.expectAndReply("0100", "410008100000")
