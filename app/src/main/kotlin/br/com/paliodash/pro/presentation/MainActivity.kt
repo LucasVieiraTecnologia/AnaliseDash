@@ -199,6 +199,7 @@ private fun ConnectionScreen(
     val lifecycle = LocalLifecycleOwner.current
     var driving by rememberSaveable { mutableStateOf(false) }
     var destination by rememberSaveable { mutableStateOf(Destination.DASHBOARD) }
+    var expandMirror by rememberSaveable { mutableStateOf(false) }
     var pendingAction by rememberSaveable { mutableStateOf<BluetoothAction?>(null) }
     val radarMirror = (context.applicationContext as PalioDashApp).radarMirror
     var requestingGpsForOverlay by rememberSaveable { mutableStateOf(false) }
@@ -370,7 +371,10 @@ private fun ConnectionScreen(
     }
 
     fun navigate(tab: Destination) {
-        if (destination == Destination.SCANNER && tab != destination) viewModel.stopScan()
+        if (destination == Destination.SCANNER && tab != destination) {
+            viewModel.stopScan()
+            expandMirror = false
+        }
         destination = tab
     }
     BackHandler(enabled = destination != Destination.DASHBOARD) { navigate(Destination.DASHBOARD) }
@@ -425,6 +429,15 @@ private fun ConnectionScreen(
                                     })
                                 }
                             }
+                            OutlinedButton(
+                                onClick = {
+                                    expandMirror = true
+                                    destination = Destination.SCANNER
+                                },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            ) {
+                                Text("Enviar p/ Carro (CarPlay / Multimídia)")
+                            }
                             if (canDrive && visibleHealth.level !in listOf(HealthLevel.CRITICAL, HealthLevel.ATTENTION)) HealthLine(visibleHealth)
                             InstrumentsPanel(instrumentData, false, compact, face = face)
                             StylePicker(face) { selected ->
@@ -477,7 +490,7 @@ private fun ConnectionScreen(
                             }
                             ConnectionTimeline(viewModel)
                             if (remoteHealth == null) ConnectionStatus(status, discovered.searching)
-                            else MirrorPanel(viewModel, false)
+                            else MirrorPanel(viewModel, false, forceExpanded = expandMirror)
                             if (status.stage == Stage.LIVE || remoteHealth != null) {
                                 SignalSummary(visibleHealth)
                                 Button(onClick = { navigate(Destination.DASHBOARD) }, modifier = actionModifier()) {
@@ -529,6 +542,36 @@ private fun ConnectionScreen(
                                     viewModel.selectBle(it)
                                     withPermission(BluetoothAction.CONNECT)
                                 }
+                                OutlinedButton(onClick = { withPermission(BluetoothAction.PAIRED) }, modifier = actionModifier()) {
+                                    Text("Listar scanners clássicos pareados (Android-Vlink)")
+                                }
+                                AdapterList("Bluetooth Clássico (SPP)", discovered.classic, selected?.classicAddress, viewModel::selectClassic)
+                                Card(Modifier.fillMaxWidth()) {
+                                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("Protocolo OBD-II", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            "No Palio Fire 2010 o app já testa KWP2000 rápido primeiro em Automático. Se precisar, fixe um protocolo:",
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                        ObdProtocolMode.entries.chunked(2).forEach { pair ->
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                pair.forEach { mode ->
+                                                    val active = settings.protocolMode == mode
+                                                    OutlinedButton(
+                                                        onClick = { viewModel.setProtocolMode(mode) },
+                                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                                    ) {
+                                                        Text(
+                                                            if (active) "✓ ${mode.label}" else mode.label,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 var advanced by rememberSaveable { mutableStateOf(!hasBle && hasClassic) }
                                 OutlinedButton(onClick = { advanced = !advanced }, modifier = actionModifier()) {
                                     Text(if (advanced) "Ocultar opções de Bluetooth" else "Mais opções de Bluetooth")
@@ -536,22 +579,6 @@ private fun ConnectionScreen(
                                 if (advanced) {
                                     Text("Android ${Build.VERSION.RELEASE} · BLE ${if (hasBle) "disponível" else "não declarado"} · " +
                                         "Clássico ${if (hasClassic) "disponível" else "não declarado"}")
-                                    Text("Protocolo OBD-II", style = MaterialTheme.typography.titleSmall)
-                                    Text("Use Automático na maioria dos carros. Para Fiat Palio Fire / K-Line, se precisar, teste KWP2000 rápido ou 5-baud.",
-                                        style = MaterialTheme.typography.bodySmall)
-                                    ObdProtocolMode.entries.forEach { mode ->
-                                        val active = settings.protocolMode == mode
-                                        OutlinedButton(
-                                            onClick = { viewModel.setProtocolMode(mode) },
-                                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                                        ) {
-                                            Text(if (active) "✓ ${mode.label}" else mode.label)
-                                        }
-                                    }
-                                    OutlinedButton(onClick = { withPermission(BluetoothAction.PAIRED) }, modifier = actionModifier()) {
-                                        Text("Listar scanners clássicos pareados")
-                                    }
-                                    AdapterList("Bluetooth Clássico (SPP)", discovered.classic, selected?.classicAddress, viewModel::selectClassic)
                                     OutlinedButton(onClick = {
                                         runCatching { context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
                                             .onFailure { viewModel.report("Abra as configurações de Bluetooth do aparelho.") }
@@ -565,7 +592,7 @@ private fun ConnectionScreen(
                                     }
                                 }
                             }
-                            if (remoteHealth == null) MirrorPanel(viewModel, status.realSessionActive)
+                            if (remoteHealth == null) MirrorPanel(viewModel, status.realSessionActive, forceExpanded = expandMirror)
                             if (remoteHealth != null || status.stage == Stage.LIVE) {
                                 HealthPanel(visibleHealth, mirrored = remoteHealth != null)
                             }

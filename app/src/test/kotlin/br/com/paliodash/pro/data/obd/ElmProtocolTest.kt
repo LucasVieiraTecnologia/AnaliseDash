@@ -227,6 +227,24 @@ class ElmProtocolTest {
         val multiEcu = ElmParser.parse("0105", "41057D\rNO DATA")
         assertNull(multiEcu.fault)
         assertEquals(85.0, ElmParser.decode(Signal.ECT, multiEcu) ?: Double.NaN, 0.001)
+
+        val longSearching = ElmParser.parse("0105", "BUS INIT: ...\rSEARCHING....41 05 7D")
+        assertNull(longSearching.fault)
+        assertEquals(85.0, ElmParser.decode(Signal.ECT, longSearching) ?: Double.NaN, 0.001)
+
+        val rxError = ElmParser.parse("0105", "<RX ERROR")
+        assertEquals(ElmFault.DATA_ERROR, rxError.fault)
+    }
+
+    @Test
+    fun prefersLegacyKwpFirstForPalioWhileKeepingCanFallback() {
+        val palioOrder = ElmInitialization.protocolOrder(br.com.paliodash.pro.domain.ObdProtocolMode.AUTO, preferLegacyFirst = true)
+        assertEquals(Protocol.KWP_FAST, palioOrder.first())
+        assertTrue(Protocol.CAN_11_500 in palioOrder)
+        assertTrue(Protocol.AUTO in palioOrder)
+
+        val defaultOrder = ElmInitialization.protocolOrder(br.com.paliodash.pro.domain.ObdProtocolMode.AUTO, preferLegacyFirst = false)
+        assertEquals(Protocol.AUTO, defaultOrder.first())
     }
 
     @Test

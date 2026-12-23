@@ -1,5 +1,6 @@
 package br.com.paliodash.pro.domain
 
+import java.security.MessageDigest
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -56,7 +57,11 @@ internal data class LinkEvent(val step: LinkStep, val at: Long)
 internal fun List<LinkEvent>.record(step: LinkStep, now: Long): List<LinkEvent> =
     if (firstOrNull()?.step == step) this else listOf(LinkEvent(step,now)) + take(11)
 
-internal fun VehicleHealth.forMirror(stage: Stage, ageMs: Long): VehicleHealth = when {
+internal fun VehicleHealth.forMirror(stage: Stage, ageMs: Long, allowSimulation: Boolean = false): VehicleHealth = when {
+    stage == Stage.SIMULATION && allowSimulation && simulation -> {
+        if (ageMs !in 0..2500) VehicleHealth(reason = LinkStep.STALE.help, delayed = true)
+        else copy(obdAvailable = true)
+    }
     stage != Stage.LIVE || simulation -> VehicleHealth(reason = LinkStep.WIFI_NO_OBD.help, obdAvailable = false)
     ageMs !in 0..2500 -> VehicleHealth(reason = LinkStep.STALE.help, delayed = true)
     else -> copy(obdAvailable = true)
@@ -69,9 +74,22 @@ internal fun VehicleHealth.mirrorStep(): LinkStep = when {
 }
 
 private val HEX_KEY_32 = Regex("[0-9a-fA-F]{32}")
+private val PIN_4_DIGITS = Regex("[0-9]{4}")
 
 internal fun normalizedKey(raw: String): String? = raw.filterNot { it.isWhitespace() || it == '-' }
     .takeIf(HEX_KEY_32::matches)
+
+internal fun normalizedPin(raw: String): String? = raw.filterNot(Char::isWhitespace)
+    .takeIf(PIN_4_DIGITS::matches)
+
+internal fun mirrorKeyFromCode(raw: String): ByteArray? {
+    normalizedPin(raw)?.let { pin ->
+        return MessageDigest.getInstance("SHA-256")
+            .digest("paliodash-mirror-v1:$pin".toByteArray(Charsets.UTF_8))
+            .copyOf(16)
+    }
+    return normalizedKey(raw)?.chunked(2)?.map { it.toInt(16).toByte() }?.toByteArray()
+}
 
 internal enum class ObdProtocolMode(val label: String) {
     AUTO("Automático (todos os carros)"),

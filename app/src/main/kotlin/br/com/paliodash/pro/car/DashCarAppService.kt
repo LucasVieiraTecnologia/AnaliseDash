@@ -13,28 +13,52 @@ import androidx.car.app.model.Row
 import androidx.car.app.model.Template
 import androidx.car.app.validation.HostValidator
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import br.com.paliodash.pro.BuildConfig
 import br.com.paliodash.pro.PalioDashApp
+import br.com.paliodash.pro.domain.Stage
+import br.com.paliodash.pro.service.ObdForegroundService
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 class DashCarAppService : CarAppService() {
     override fun createHostValidator(): HostValidator =
-        if (BuildConfig.DEBUG) {
-            HostValidator.ALLOW_ALL_HOSTS_VALIDATOR
-        } else {
-            HostValidator.Builder(applicationContext)
-                .addAllowedHosts(androidx.car.app.R.array.hosts_allowlist_sample)
-                .build()
-        }
+        HostValidator.ALLOW_ALL_HOSTS_VALIDATOR
 
     override fun onCreateSession(): Session = DashCarSession()
+
+    companion object {
+        private val activeSessions = AtomicInteger(0)
+        private val mutableProjecting = MutableStateFlow(false)
+        val projecting: StateFlow<Boolean> = mutableProjecting.asStateFlow()
+
+        internal fun onSessionStarted() {
+            mutableProjecting.value = activeSessions.incrementAndGet() > 0
+        }
+
+        internal fun onSessionStopped() {
+            mutableProjecting.value = activeSessions.updateAndGet { (it - 1).coerceAtLeast(0) } > 0
+        }
+    }
 }
 
 private class DashCarSession : Session() {
+    init {
+        lifecycle.addObserver(LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> DashCarAppService.onSessionStarted()
+                Lifecycle.Event.ON_STOP -> DashCarAppService.onSessionStopped()
+                else -> Unit
+            }
+        })
+    }
+
     override fun onCreateScreen(intent: Intent): Screen = DashCarScreen(carContext)
 }
 
@@ -88,6 +112,27 @@ private class DashCarScreen(carContext: CarContext) : Screen(carContext) {
         val pane = Pane.Builder().apply {
             rows.take(4).forEach { addRow(it.toCarRow()) }
         }.build()
+        val savedTarget = app.monitor.settings.value.target
+        val secondAction = if (
+            telemetry.stage !in listOf(Stage.LIVE, Stage.CONNECTING, Stage.NEGOTIATING) &&
+            savedTarget != null
+        ) {
+            Action.Builder()
+                .setTitle("Conectar")
+                .setOnClickListener {
+                    if (app.monitor.settings.value.simulation) app.monitor.setSimulation(false)
+                    if (app.monitor.bluetooth.canConnect()) {
+                        runCatching { ObdForegroundService.start(carContext, savedTarget) }
+                    }
+                    invalidate()
+                }
+                .build()
+        } else {
+            Action.Builder()
+                .setTitle("Atualizar")
+                .setOnClickListener { invalidate() }
+                .build()
+        }
         val actions = ActionStrip.Builder()
             .addAction(
                 Action.Builder()
@@ -95,12 +140,7 @@ private class DashCarScreen(carContext: CarContext) : Screen(carContext) {
                     .setOnClickListener { screenManager.push(RadarCarScreen(carContext)) }
                     .build(),
             )
-            .addAction(
-                Action.Builder()
-                    .setTitle("Atualizar")
-                    .setOnClickListener { invalidate() }
-                    .build(),
-            )
+            .addAction(secondAction)
             .build()
         return PaneTemplate.Builder(pane)
             .setTitle("Dado Inteligente Dash")

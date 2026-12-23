@@ -112,6 +112,26 @@ class LiveObdTest {
         assertEquals(listOf(BluetoothKind.BLE, BluetoothKind.BLE, BluetoothKind.BLE, BluetoothKind.SPP), opened)
     }
 
+    @Test fun sendsAtat0OnLegacyBusAndKeepsTelemetryWhenMode09Fails() = runBlocking {
+        val events = mutableListOf<String>()
+        val link = ScriptedLink(
+            events,
+            mapOf("0900" to "UNABLE TO CONNECT"),
+        )
+        val identities = mutableListOf<VehicleIdentity>()
+        val stopped = runScanner(events, listOf(link)) {
+            identities += it
+            throw TestFinished()
+        }
+
+        assertTrue(stopped is TestFinished)
+        assertTrue("send:ATAT0" in events)
+        assertTrue(events.indexOf("send:ATAT0") < events.indexOf("send:0105"))
+        assertEquals(1, events.count { it == "stage:LIVE" })
+        assertEquals(0, events.count { it == "stage:RETRY" })
+        assertTrue(link.closed)
+    }
+
     private suspend fun runScanner(
         events: MutableList<String>,
         links: List<ScriptedLink>,
@@ -157,7 +177,7 @@ class LiveObdTest {
             val reply = if (command in overrides) overrides[command] ?: awaitCancellation()
             else when (command) {
                 "ATZ" -> "ELM327 v1.5"
-                "ATE0", "ATL0", "ATS0", "ATH0", "ATM0", "ATAT1",
+                "ATE0", "ATL0", "ATS0", "ATH0", "ATM0", "ATAT0", "ATAT1",
                 "ATTP0", "ATTP3", "ATTP4", "ATTP5", "ATPC",
                 -> "OK"
                 "ATDPN" -> "A5"

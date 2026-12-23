@@ -57,4 +57,36 @@ class MirrorWireTest {
         assertNull(parseLocalIpv4("192.168.1.-1"))
         assertNull(parseLocalIpv4("localhost"))
     }
+
+    @Test fun webCarServerEnforcesPinOnStateEndpoint() = kotlinx.coroutines.runBlocking {
+        val host = InetAddress.getLoopbackAddress()
+        val server = WebCarServer(
+            bindAddress = host,
+            pin = "7394",
+            stateProvider = { WebCarState(speedKmh = 62, speedSource = "ECU", rpm = 2400, coolantC = 88, voltageV = 14.1) },
+            port = 0,
+        )
+        server.start(this)
+        try {
+            val port = server.localPort
+            val okConn = (java.net.URL("http://127.0.0.1:$port/api/state?pin=7394").openConnection() as java.net.HttpURLConnection)
+            assertEquals(200, okConn.responseCode)
+            val body = okConn.inputStream.bufferedReader().readText()
+            assertTrue(body.contains("\"speedKmh\":62"))
+            assertTrue(body.contains("\"coolantC\":88"))
+
+            val badConn = (java.net.URL("http://127.0.0.1:$port/api/state?pin=0000").openConnection() as java.net.HttpURLConnection)
+            assertEquals(401, badConn.responseCode)
+
+            val missingConn = (java.net.URL("http://127.0.0.1:$port/api/state").openConnection() as java.net.HttpURLConnection)
+            assertEquals(401, missingConn.responseCode)
+
+            val htmlConn = (java.net.URL("http://127.0.0.1:$port/?pin=7394").openConnection() as java.net.HttpURLConnection)
+            assertEquals(200, htmlConn.responseCode)
+            val html = htmlConn.inputStream.bufferedReader().readText()
+            assertTrue(html.contains("Dado Inteligente Dash"))
+        } finally {
+            server.close()
+        }
+    }
 }
