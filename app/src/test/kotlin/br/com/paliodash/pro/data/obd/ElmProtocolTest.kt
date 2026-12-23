@@ -1,7 +1,9 @@
 package br.com.paliodash.pro.data.obd
 
 import br.com.paliodash.pro.domain.BluetoothKind
+import br.com.paliodash.pro.domain.ELM_TRACE_LIMIT
 import br.com.paliodash.pro.domain.MonitorState
+import br.com.paliodash.pro.domain.ObdProtocolMode
 import br.com.paliodash.pro.domain.Signal
 import br.com.paliodash.pro.domain.Stage
 import br.com.paliodash.pro.domain.Telemetry
@@ -361,6 +363,69 @@ class ElmProtocolTest {
         assertTrue(state.state.value.telemetry.readings.isEmpty())
     }
 
+    @Test
+    fun legacyProbeUsesAtat0AndEmitsAttemptMarkersWithTimeout() = runBlocking {
+        val trace = mutableListOf<String>()
+        val link = TestLink()
+        val session = ElmSession(link, commandGapMs = 0, onTrace = { trace += it })
+        val init = async {
+            ElmInitialization.negotiate(
+                elm = session,
+                candidates = listOf(Protocol.KWP_FAST, Protocol.KWP_5BAUD),
+                settlePause = {},
+                legacyProbe = true,
+                timeoutOverrides = mapOf(Protocol.KWP_5BAUD to 20_000L),
+            )
+        }
+        link.replyInitialization(timingCommand = "ATAT0")
+        link.expectAndReply("ATTP5", "OK")
+        link.expectAndReply("0100", "NO DATA")
+        link.expectAndReply("ATPC", "OK")
+        link.expectAndReply("ATTP4", "OK")
+        link.expectAndReply("0100", "410008100000")
+        link.expectAndReply("ATDPN", "4")
+        val result = init.await()
+        assertEquals(Protocol.KWP_5BAUD, result.protocol)
+        assertTrue(trace.any { it.startsWith("ATAT0 ->") })
+        assertTrue(trace.any { it == "--- tentativa 1/2: ISO 14230-4 KWP rápido (ATTP5, timeout 8000ms) ---" })
+        assertTrue(trace.any { it == "--- tentativa 2/2: ISO 14230-4 KWP 5-baud (ATTP4, timeout 20000ms) ---" })
+    }
+
+    @Test
+    fun manualKLineModesTryOnlyLegacyProtocolsThenAutoWithExpectedRetries() {
+        assertEquals(
+            listOf(Protocol.KWP_FAST, Protocol.KWP_5BAUD, Protocol.ISO_9141, Protocol.AUTO),
+            ElmInitialization.protocolOrder(ObdProtocolMode.KWP_FAST),
+        )
+        assertEquals(
+            listOf(Protocol.KWP_5BAUD, Protocol.KWP_FAST, Protocol.ISO_9141, Protocol.AUTO),
+            ElmInitialization.protocolOrder(ObdProtocolMode.KWP_5BAUD),
+        )
+        assertEquals(
+            listOf(Protocol.ISO_9141, Protocol.KWP_5BAUD, Protocol.KWP_FAST, Protocol.AUTO),
+            ElmInitialization.protocolOrder(ObdProtocolMode.ISO_9141),
+        )
+        assertEquals(12_000L, Protocol.KWP_FAST.retryTimeoutMs)
+        assertEquals(20_000L, Protocol.KWP_5BAUD.retryTimeoutMs)
+        assertEquals(20_000L, Protocol.ISO_9141.retryTimeoutMs)
+        assertNull(Protocol.CAN_11_500.retryTimeoutMs)
+        assertNull(Protocol.AUTO.retryTimeoutMs)
+    }
+
+    @Test
+    fun elmTraceKeepsTheLast120Lines() {
+        assertEquals(120, ELM_TRACE_LIMIT)
+        val repo = TelemetryRepository()
+        val session = repo.begin(MonitorState(stage = Stage.NEGOTIATING))
+        for (i in 1..150) {
+            repo.appendTrace(session, "linha-$i")
+        }
+        val lines = repo.elmTrace.value
+        assertEquals(ELM_TRACE_LIMIT, lines.size)
+        assertEquals("linha-31", lines.first())
+        assertEquals("linha-150", lines.last())
+    }
+
     private class TestLink : ElmLink {
         override val kind = BluetoothKind.BLE
         val sent = Channel<String>(Channel.UNLIMITED)
@@ -378,9 +443,9 @@ class ElmProtocolTest {
             assertEquals("$command\r", sent.receive())
             reply("$response\r>")
         }
-        suspend fun replyInitialization() {
+        suspend fun replyInitialization(timingCommand: String = "ATAT1") {
             expectAndReply("ATZ", "ELM327 v2.3")
-            for (command in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATM0", "ATAT1")) {
+            for (command in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATM0", timingCommand)) {
                 expectAndReply(command, "OK")
             }
         }

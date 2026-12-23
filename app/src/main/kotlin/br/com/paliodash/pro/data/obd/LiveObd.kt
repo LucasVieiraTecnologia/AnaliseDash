@@ -113,23 +113,51 @@ internal class LiveObd(
                     preferredProtocol = protocol
                     liveSince = nowMs()
                 }
-                val baseOrder = ElmInitialization.protocolOrder(protocolMode(), preferLegacyFirst())
+                val mode = protocolMode()
+                val legacyFirst = preferLegacyFirst()
+                val legacyProbe = legacyFirst || mode == ObdProtocolMode.KWP_FAST || mode == ObdProtocolMode.KWP_5BAUD || mode == ObdProtocolMode.ISO_9141
+                val baseOrder = ElmInitialization.protocolOrder(mode, legacyFirst)
                 val pinned = preferredProtocol
                 var remaining = if (pinned != null) {
                     listOf(pinned) + baseOrder.filter { it != pinned }
                 } else {
                     baseOrder
                 }
+                val retried = mutableSetOf<Protocol>()
+                val timeoutOverrides = mutableMapOf<Protocol, Long>()
                 var reopens = 0
                 try {
                     while (true) {
                         try {
-                            connectAndMonitor(target, kind, remaining, state, telemetry, codes, requestedPid, diagnostics, pro, onLive, onTrace)
+                            connectAndMonitor(
+                                target = target,
+                                kind = kind,
+                                candidates = remaining,
+                                legacyProbe = legacyProbe,
+                                timeoutOverrides = timeoutOverrides,
+                                state = state,
+                                telemetry = telemetry,
+                                codes = codes,
+                                requestedPid = requestedPid,
+                                diagnostics = diagnostics,
+                                pro = pro,
+                                onLive = onLive,
+                                onTrace = onTrace,
+                            )
                             break
                         } catch (timeout: ProbeTimedOut) {
                             if (liveSince != null || reopens >= MAX_PROTOCOL_REOPENS) throw timeout
-                            remaining = remainingAfter(remaining, timeout.failedProtocol)
-                            if (remaining.isEmpty()) throw timeout
+                            val failed = timeout.failedProtocol
+                            val retryTimeout = failed.retryTimeoutMs
+                            if (retryTimeout != null && retried.add(failed)) {
+                                timeoutOverrides[failed] = retryTimeout
+                                remaining = listOf(failed) + remaining.filter { it != failed }
+                                onTrace("--- reopen: retry ${failed.label} (${failed.atCommand}, timeout ${retryTimeout}ms) ---")
+                            } else {
+                                remaining = remainingAfter(remaining, failed)
+                                if (remaining.isEmpty()) throw timeout
+                                onTrace("--- reopen: timeout em ${failed.label}, próximo ${remaining.first().label} ---")
+                            }
                             reopens++
                             // A late prompt may still be queued. Reopen a clean link for the next protocol.
                             pause(1_500)
@@ -137,6 +165,7 @@ internal class LiveObd(
                             if (liveSince != null || reopens >= MAX_PROTOCOL_REOPENS) throw silent
                             remaining = remainingAfter(remaining, silent.protocol)
                             if (remaining.isEmpty()) throw silent
+                            onTrace("--- reopen: sem leituras em ${silent.protocol.label}, próximo ${remaining.first().label} ---")
                             reopens++
                             pause(1_500)
                         }
@@ -182,6 +211,8 @@ internal class LiveObd(
         target: AdapterTarget,
         kind: BluetoothKind,
         candidates: List<Protocol>,
+        legacyProbe: Boolean,
+        timeoutOverrides: Map<Protocol, Long>,
         state: (MonitorState) -> Unit,
         telemetry: (Telemetry) -> Unit,
         codes: (Set<String>?) -> Unit,
@@ -195,8 +226,14 @@ internal class LiveObd(
         connector.open(target, kind).use { link ->
             state(MonitorState(stage = Stage.NEGOTIATING, transport = kind, detail = target.label))
             val elm = ElmSession(link, onTrace = onTrace)
-            val setup = ElmInitialization.negotiate(elm, candidates, settlePause = pause)
-            poll(elm, setup, telemetry, codes, requestedPid, diagnostics, pro) {
+            val setup = ElmInitialization.negotiate(
+                elm = elm,
+                candidates = candidates,
+                settlePause = pause,
+                legacyProbe = legacyProbe,
+                timeoutOverrides = timeoutOverrides,
+            )
+            poll(elm, setup, legacyProbe, telemetry, codes, requestedPid, diagnostics, pro) {
                 state(MonitorState(stage = Stage.LIVE, transport = kind, protocol = setup.protocol.label))
                 onLive(setup.protocol)
             }
@@ -206,6 +243,7 @@ internal class LiveObd(
     private suspend fun poll(
         elm: ElmSession,
         setup: ProtocolSetup,
+        legacyProbe: Boolean,
         publish: (Telemetry) -> Unit,
         codes: (Set<String>?) -> Unit,
         requestedPid: () -> Int?,
@@ -219,6 +257,11 @@ internal class LiveObd(
             val timing = elm.command("ATAT0", 1_500)
             if (!timing.isOk && timing.fault != ElmFault.UNKNOWN_COMMAND && timing.vehicleLinkInterrupted) {
                 throw IOException("A ECU perdeu a comunicação ao ajustar o tempo K-Line.")
+            }
+        } else if (legacyProbe) {
+            val timing = elm.command("ATAT1", 1_500)
+            if (!timing.isOk && timing.fault != ElmFault.UNKNOWN_COMMAND && timing.vehicleLinkInterrupted) {
+                throw IOException("A ECU perdeu a comunicação ao restaurar o tempo CAN.")
             }
         }
         val pidTimeoutMs = if (legacyBus) 5_500L else 2_500L
@@ -367,7 +410,7 @@ internal class LiveObd(
         val FREEZE_FIELDS = listOf(5 to "ect_c", 12 to "rpm", 11 to "map_kpa", 13 to "kmh")
         const val INITIAL_BACKOFF = 10_000L
         const val MAX_RETRIES = 3
-        const val MAX_PROTOCOL_REOPENS = 9
+        const val MAX_PROTOCOL_REOPENS = 12
         const val NO_CODE_RESPONSE_DELAY = 300_000L
         val PRIORITY = setOf(Signal.ECT, Signal.RPM, Signal.SPEED)
     }

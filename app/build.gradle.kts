@@ -28,8 +28,8 @@ android {
         applicationId = "br.com.paliodash.pro"
         minSdk = 23
         targetSdk = 35
-        versionCode = 26
-        versionName = "0.9.3"
+        versionCode = 27
+        versionName = "0.9.4"
         buildConfigField("String", "ANTHROPIC_MODEL", 34.toChar() + anthropicModel + 34.toChar())
         manifestPlaceholders["launcherLabel"] = "@string/app_name"
     }
