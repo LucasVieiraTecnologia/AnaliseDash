@@ -109,6 +109,7 @@ class ObdForegroundService : Service() {
                     ),
                     protocolMode = { monitor.settings.value.protocolMode },
                     preferLegacyFirst = { monitor.computer.selectedId.value in setOf(1, 2) },
+                    onTrace = { monitor.telemetry.appendTrace(owner, it) },
                 )
             } catch (stopped: ObdConnectionStopped) {
                 finishWithError(owner, stopped.message ?: "O scanner encerrou a sessão de leitura.")

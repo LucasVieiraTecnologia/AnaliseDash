@@ -91,6 +91,7 @@ internal class LiveObd(
         hooks: ProObdHooks = ProObdHooks(),
         protocolMode: () -> ObdProtocolMode = { ObdProtocolMode.AUTO },
         preferLegacyFirst: () -> Boolean = { false },
+        onTrace: (String) -> Unit = {},
     ) {
         val pro = ProObdSession(hooks)
         var transport: BluetoothKind? = null
@@ -123,7 +124,7 @@ internal class LiveObd(
                 try {
                     while (true) {
                         try {
-                            connectAndMonitor(target, kind, remaining, state, telemetry, codes, requestedPid, diagnostics, pro, onLive)
+                            connectAndMonitor(target, kind, remaining, state, telemetry, codes, requestedPid, diagnostics, pro, onLive, onTrace)
                             break
                         } catch (timeout: ProbeTimedOut) {
                             if (liveSince != null || reopens >= MAX_PROTOCOL_REOPENS) throw timeout
@@ -188,11 +189,12 @@ internal class LiveObd(
         diagnostics: (DiagnosticSnapshot) -> Unit,
         pro: ProObdSession,
         onLive: (Protocol) -> Unit,
+        onTrace: (String) -> Unit,
     ) {
         state(MonitorState(stage = Stage.CONNECTING, transport = kind, detail = target.label))
         connector.open(target, kind).use { link ->
             state(MonitorState(stage = Stage.NEGOTIATING, transport = kind, detail = target.label))
-            val elm = ElmSession(link)
+            val elm = ElmSession(link, onTrace = onTrace)
             val setup = ElmInitialization.negotiate(elm, candidates, settlePause = pause)
             poll(elm, setup, telemetry, codes, requestedPid, diagnostics, pro) {
                 state(MonitorState(stage = Stage.LIVE, transport = kind, protocol = setup.protocol.label))

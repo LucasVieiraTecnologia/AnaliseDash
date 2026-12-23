@@ -119,24 +119,45 @@ internal object ElmInitialization {
 
     private suspend fun probe(elm: ElmSession, protocol: Protocol): ProtocolSetup? {
         requireOk(elm, protocol.atCommand)
+        val explicitProtocol = protocol != Protocol.AUTO
         return try {
-            val reply = elm.command("0100", protocol.probeTimeoutMs)
+            val reply = elm.command(
+                "0100",
+                protocol.probeTimeoutMs,
+                tolerateBusError = explicitProtocol,
+                tolerateCanError = true,
+            )
             when (reply.fault) {
                 ElmFault.UNABLE_TO_CONNECT,
                 ElmFault.INIT_FAILED,
                 ElmFault.STOPPED,
                 ElmFault.DATA_ERROR,
+                ElmFault.CAN_ERROR,
+                ElmFault.BUS_ERROR,
                 -> return null
                 else -> Unit
             }
-            val protocolId = elm.command("ATDPN", 1_500).lines.firstOrNull { standardProtocol.matches(it) }
+            val protocolId = elm.command(
+                "ATDPN",
+                1_500,
+                tolerateBusError = explicitProtocol,
+                tolerateCanError = true,
+            ).lines.firstOrNull { standardProtocol.matches(it) }
             val legacyDetected = protocol.legacyBus || protocolId?.lastOrNull() in legacyProtocolIds
             val first = ElmParser.supportedPids(reply, 0x00)
             val support = if (first != null) {
                 readBitmap(elm, first, if (legacyDetected) 5_000L else 2_500L)
             } else {
                 val verified = listOf(Signal.RPM, Signal.SPEED, Signal.ECT).filter { signal ->
-                    ElmParser.decode(signal, elm.command(signal.elmCommand(), 4_500)) != null
+                    ElmParser.decode(
+                        signal,
+                        elm.command(
+                            signal.elmCommand(),
+                            4_500,
+                            tolerateBusError = explicitProtocol,
+                            tolerateCanError = true,
+                        ),
+                    ) != null
                 }.mapNotNull { it.pid }.toSet()
                 if (verified.isEmpty()) return null
                 PidSupport(verified, hasBitmap = false)
