@@ -59,7 +59,7 @@ class MirrorWireTest {
     }
 
     @Test fun webCarServerEnforcesPinOnStateEndpoint() = kotlinx.coroutines.runBlocking {
-        val host = InetAddress.getLoopbackAddress()
+        val host = InetAddress.getByName("127.0.0.1")
         val server = WebCarServer(
             bindAddress = host,
             pin = "7394",
@@ -69,22 +69,47 @@ class MirrorWireTest {
         server.start(this)
         try {
             val port = server.localPort
-            val okConn = (java.net.URL("http://127.0.0.1:$port/api/state?pin=7394").openConnection() as java.net.HttpURLConnection)
-            assertEquals(200, okConn.responseCode)
-            val body = okConn.inputStream.bufferedReader().readText()
-            assertTrue(body.contains("\"speedKmh\":62"))
-            assertTrue(body.contains("\"coolantC\":88"))
+            fun open(path: String): java.net.HttpURLConnection =
+                (java.net.URL("http://127.0.0.1:$port$path").openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 2_000
+                    readTimeout = 2_000
+                    useCaches = false
+                }
 
-            val badConn = (java.net.URL("http://127.0.0.1:$port/api/state?pin=0000").openConnection() as java.net.HttpURLConnection)
-            assertEquals(401, badConn.responseCode)
+            val okConn = open("/api/state?pin=7394")
+            try {
+                assertEquals(200, okConn.responseCode)
+                val body = okConn.inputStream.bufferedReader().use { it.readText() }
+                assertTrue(body.contains("\"speedKmh\":62"))
+                assertTrue(body.contains("\"coolantC\":88"))
+            } finally {
+                okConn.disconnect()
+            }
 
-            val missingConn = (java.net.URL("http://127.0.0.1:$port/api/state").openConnection() as java.net.HttpURLConnection)
-            assertEquals(401, missingConn.responseCode)
+            val badConn = open("/api/state?pin=0000")
+            try {
+                assertEquals(401, badConn.responseCode)
+                badConn.errorStream?.close()
+            } finally {
+                badConn.disconnect()
+            }
 
-            val htmlConn = (java.net.URL("http://127.0.0.1:$port/?pin=7394").openConnection() as java.net.HttpURLConnection)
-            assertEquals(200, htmlConn.responseCode)
-            val html = htmlConn.inputStream.bufferedReader().readText()
-            assertTrue(html.contains("Dado Inteligente Dash"))
+            val missingConn = open("/api/state")
+            try {
+                assertEquals(401, missingConn.responseCode)
+                missingConn.errorStream?.close()
+            } finally {
+                missingConn.disconnect()
+            }
+
+            val htmlConn = open("/?pin=7394")
+            try {
+                assertEquals(200, htmlConn.responseCode)
+                val html = htmlConn.inputStream.bufferedReader().use { it.readText() }
+                assertTrue(html.contains("Dado Inteligente Dash"))
+            } finally {
+                htmlConn.disconnect()
+            }
         } finally {
             server.close()
         }

@@ -82,6 +82,12 @@ internal class WebCarServer(
         socket.soTimeout = 1_500
         val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.ISO_8859_1))
         val requestLine = reader.readLine()?.trim().orEmpty()
+        var headerCount = 0
+        while (headerCount < 64) {
+            val line = reader.readLine()
+            if (line.isNullOrEmpty()) break
+            headerCount++
+        }
         val parts = requestLine.split(' ')
         if (parts.size < 2 || (parts[0] != "GET" && parts[0] != "HEAD")) {
             writeResponse(socket, "405 Method Not Allowed", "text/plain; charset=utf-8", "Method Not Allowed")

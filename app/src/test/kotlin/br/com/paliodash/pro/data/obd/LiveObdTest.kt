@@ -116,7 +116,7 @@ class LiveObdTest {
         val events = mutableListOf<String>()
         val link = ScriptedLink(
             events,
-            mapOf("0900" to "UNABLE TO CONNECT"),
+            mapOf("0900" to "UNABLE TO CONNECT", "0902" to "NO DATA", "0904" to "NO DATA"),
         )
         val identities = mutableListOf<VehicleIdentity>()
         val stopped = runScanner(events, listOf(link)) {
