@@ -111,18 +111,19 @@ internal class HealthMirror(
             var discoveryJob: Job? = null
             var webServer: WebCarServer? = null
             try {
-                val address = wifiAddress() ?: throw IOException("Conecte o Galaxy a uma rede Wi-Fi ou ative o roteador (Hotspot).")
-                val hostIp = address.hostAddress.orEmpty()
+                val initialAddress = wifiAddress() ?: throw IOException("Conecte o Galaxy a uma rede Wi-Fi, roteador (Hotspot) ou cabo USB.")
+                val hostIp = initialAddress.hostAddress.orEmpty()
+                val wildcard = InetAddress.getByName("0.0.0.0")
                 val webUrl = "http://$hostIp:${WebCarServer.DEFAULT_PORT}/?pin=$pin"
                 ServerSocket().use { listener ->
                     activeListener = listener
                     listener.reuseAddress = true
-                    listener.bind(InetSocketAddress(address, port))
+                    listener.bind(InetSocketAddress(wildcard, port))
                     listener.soTimeout = 800
                     if (radar == null) {
                         discoveryJob = launchDiscoveryResponder(hostIp)
                         webServer = runCatching {
-                            WebCarServer(address, pin, stateProvider = { webState?.invoke() ?: fallbackWebState() }).also {
+                            WebCarServer(wildcard, pin, stateProvider = { webState?.invoke() ?: fallbackWebState() }).also {
                                 activeWebServer = it
                                 it.start(this)
                             }
@@ -134,10 +135,18 @@ internal class HealthMirror(
                         val now = android.os.SystemClock.elapsedRealtime()
                         if (now - lastNetCheck >= 2_500L) {
                             lastNetCheck = now
-                            if (wifiAddress() != address) throw IOException("A rede Wi-Fi mudou. Toque em transmitir novamente.")
+                            val latestIp = wifiAddress()?.hostAddress
+                            if (latestIp != null && latestIp != mutableShare.value?.address) {
+                                val updatedUrl = "http://$latestIp:${WebCarServer.DEFAULT_PORT}/?pin=$pin"
+                                mutableShare.value = MirrorShare(latestIp, pin, keyHex, updatedUrl)
+                            }
                         }
                         try {
-                            listener.accept().use { peer -> runCatching { reply(peer, key) } }
+                            listener.accept().use { peer ->
+                                if (peer.inetAddress.isSiteLocalAddress || peer.inetAddress.isLoopbackAddress) {
+                                    runCatching { reply(peer, key) }
+                                }
+                            }
                         } catch (_: SocketTimeoutException) {
                             // Check cancellation and network changes between connections.
                         }
@@ -179,7 +188,7 @@ internal class HealthMirror(
         )
     }
 
-    private fun launchDiscoveryResponder(hostIp: String): Job = scope.launch(Dispatchers.IO) {
+    private fun launchDiscoveryResponder(defaultHostIp: String): Job = scope.launch(Dispatchers.IO) {
         runCatching {
             DatagramSocket(null).use { socket ->
                 activeDiscovery = socket
@@ -188,13 +197,14 @@ internal class HealthMirror(
                 socket.soTimeout = 800
                 socket.bind(InetSocketAddress("0.0.0.0", DISCOVERY_PORT))
                 val buffer = ByteArray(128)
-                val responseBytes = "$DISCOVERY_REPLY_PREFIX$hostIp".toByteArray(Charsets.UTF_8)
                 while (currentCoroutineContext().isActive) {
                     try {
                         val packet = DatagramPacket(buffer, buffer.size)
                         socket.receive(packet)
                         val text = String(packet.data, packet.offset, packet.length, Charsets.UTF_8).trim()
                         if (text == DISCOVERY_QUERY && packet.address.isSiteLocalAddress) {
+                            val replyIp = matchingLocalIp(packet.address) ?: wifiAddress()?.hostAddress ?: defaultHostIp
+                            val responseBytes = "$DISCOVERY_REPLY_PREFIX$replyIp".toByteArray(Charsets.UTF_8)
                             val replyPacket = DatagramPacket(
                                 responseBytes,
                                 responseBytes.size,
@@ -210,6 +220,23 @@ internal class HealthMirror(
             }
         }
     }
+
+    private fun matchingLocalIp(peer: InetAddress): String? = runCatching {
+        val peerBytes = (peer as? Inet4Address)?.address ?: return null
+        val peerInt = peerBytes.fold(0) { acc, b -> (acc shl 8) or (b.toInt() and 0xFF) }
+        NetworkInterface.getNetworkInterfaces()?.toList()?.firstNotNullOfOrNull { iface ->
+            if (!iface.isUp || iface.isLoopback) return@firstNotNullOfOrNull null
+            iface.interfaceAddresses.firstNotNullOfOrNull { ia ->
+                val addr = ia.address as? Inet4Address ?: return@firstNotNullOfOrNull null
+                if (!addr.isSiteLocalAddress) return@firstNotNullOfOrNull null
+                val prefix = ia.networkPrefixLength.toInt()
+                if (prefix !in 1..32) return@firstNotNullOfOrNull null
+                val mask = if (prefix == 32) -1 else (-1 shl (32 - prefix))
+                val localInt = addr.address.fold(0) { acc, b -> (acc shl 8) or (b.toInt() and 0xFF) }
+                if ((localInt and mask) == (peerInt and mask)) addr.hostAddress else null
+            }
+        }
+    }.getOrNull()
 
     fun startReceiving(ip: String, code: String): Boolean {
         if (server?.isActive == true || receiver?.isActive == true) return false
@@ -478,7 +505,9 @@ internal class HealthMirror(
 
     private fun hotspotAddress(explicitAp: Boolean): Inet4Address? = runCatching {
         NetworkInterface.getNetworkInterfaces()?.toList()?.filter {
-            val ap = it.name.startsWith("ap") || it.name.startsWith("softap") || it.name.startsWith("swlan")
+            val ap = it.name.startsWith("ap") || it.name.startsWith("softap") || it.name.startsWith("swlan") ||
+                it.name == "wlan1" || it.name == "wlan2" || it.name.startsWith("rndis") ||
+                it.name.startsWith("ncm") || it.name.startsWith("usb")
             it.isUp && (ap || (!explicitAp && it.name.startsWith("wlan")))
         }?.firstNotNullOfOrNull { network ->
             network.inetAddresses.toList().filterIsInstance<Inet4Address>().firstOrNull { it.isSiteLocalAddress }
@@ -494,7 +523,7 @@ internal class HealthMirror(
         const val DISCOVERY_PORT = 45875
         private const val DISCOVERY_QUERY = "PALIODASH_FIND_V1"
         private const val DISCOVERY_REPLY_PREFIX = "PALIODASH_HERE_V1:"
-        private val KNOWN_HOTSPOT_IPS = listOf("192.168.43.1", "192.168.187.1", "192.168.137.1")
+        private val KNOWN_HOTSPOT_IPS = listOf("192.168.43.1", "192.168.187.1", "192.168.137.1", "192.168.42.129", "192.168.49.1")
     }
 }
 

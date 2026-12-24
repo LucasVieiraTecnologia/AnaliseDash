@@ -186,18 +186,28 @@ internal fun EconomyPanel(eco: EcoSnapshot, remote: Boolean) {
 }
 
 @Composable
-internal fun SignalSummary(health: VehicleHealth) {
+internal fun SignalSummary(health: VehicleHealth, gpsSpeedKmh: Int? = null) {
+    val speedFallback = if (health.speed == null && !health.simulation && gpsSpeedKmh != null && gpsSpeedKmh >= 0) {
+        gpsSpeedKmh
+    } else null
     val signals = listOf("Velocidade" to health.speed, "Rotação" to health.rpm,
         "Arrefecimento" to health.temperature, "Tensão" to health.voltage)
+    val availableCount = signals.count { it.second != null } + if (speedFallback != null) 1 else 0
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Instrumentos com leitura · ${signals.count { it.second != null }}/4",
+            Text("Instrumentos com leitura · $availableCount/4",
                 fontWeight = FontWeight.SemiBold)
             signals.forEach { (name, reading) ->
+                val text = when {
+                    reading != null -> "${reading.source} · ${reading.ageSeconds} s"
+                    name == "Velocidade" && speedFallback != null -> "GPS · $speedFallback km/h"
+                    else -> "Sem dados"
+                }
+                val hasValue = reading != null || (name == "Velocidade" && speedFallback != null)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    Text(reading?.let { "${it.source} · ${it.ageSeconds} s" } ?: "Sem dados",
-                        color = if (reading == null) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                    Text(text,
+                        color = if (!hasValue) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.labelLarge)
                 }
             }

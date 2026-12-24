@@ -19,8 +19,19 @@ internal class VehicleManager(private val dao: PalioDao) {
         if (exact != null) {
             dao.markSelected(exact.id)
             selection.value = VehicleSelectionState.AutoDetected(exact.id, identity)
-        } else {
+        } else if (identity.vin != null) {
             selection.value = VehicleSelectionState.ManualSelectionRequired(identity, rows.firstOrNull { it.isLastSelected }?.id)
+        } else {
+            val last = rows.firstOrNull { it.isLastSelected }
+            val protoChar = identity.protocol?.lastOrNull()
+            val isLegacyBus = protoChar in setOf('1', '2', '3', '4', '5')
+            val isCanBus = protoChar in setOf('6', '7', '8', '9', 'A', 'B', 'C')
+            selection.value = when {
+                last?.id == 3 && isLegacyBus -> VehicleSelectionState.ManualSelectionRequired(identity, 1)
+                last?.id == 1 && isCanBus -> VehicleSelectionState.ManualSelectionRequired(identity, 3)
+                last != null && last.savedVin == null -> VehicleSelectionState.Confirmed(last.id, identity)
+                else -> VehicleSelectionState.ManualSelectionRequired(identity, last?.id)
+            }
         }
     }
 

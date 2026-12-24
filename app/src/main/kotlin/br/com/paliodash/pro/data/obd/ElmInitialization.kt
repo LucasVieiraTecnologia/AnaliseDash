@@ -157,7 +157,14 @@ internal object ElmInitialization {
             val legacyDetected = protocol.legacyBus || protocolId?.lastOrNull() in legacyProtocolIds
             val first = ElmParser.supportedPids(reply, 0x00)
             val support = if (first != null) {
-                readBitmap(elm, first, if (legacyDetected) 5_000L else 2_500L)
+                val bitmap = readBitmap(elm, first, if (legacyDetected) 5_000L else 2_500L)
+                val merged = if (bitmap.supported.any { it in coreGaugePids }) {
+                    bitmap.supported
+                } else {
+                    bitmap.supported + probeSupplementalPids(elm, explicitProtocol, legacyDetected)
+                }
+                if (Signal.entries.none { it.pid != null && it.pid in merged }) return null
+                PidSupport(merged, hasBitmap = true)
             } else {
                 val verified = listOf(Signal.RPM, Signal.SPEED, Signal.ECT).filter { signal ->
                     ElmParser.decode(
@@ -179,6 +186,47 @@ internal object ElmInitialization {
         }
     }
 
+    private suspend fun probeSupplementalPids(
+        elm: ElmSession,
+        explicitProtocol: Boolean,
+        legacyDetected: Boolean,
+    ): Set<Int> {
+        val pidTimeout = if (legacyDetected) 3_500L else 2_500L
+        val found = mutableSetOf<Int>()
+        for (signal in primarySupplementalSignals) {
+            val reply = elm.command(
+                signal.elmCommand(),
+                pidTimeout,
+                tolerateBusError = explicitProtocol,
+                tolerateCanError = true,
+            )
+            if (reply.abortsProbe()) return found
+            if (ElmParser.decode(signal, reply) != null) signal.pid?.let(found::add)
+        }
+        if (found.isNotEmpty()) {
+            for (signal in extendedSupplementalSignals) {
+                val reply = elm.command(
+                    signal.elmCommand(),
+                    pidTimeout,
+                    tolerateBusError = explicitProtocol,
+                    tolerateCanError = true,
+                )
+                if (reply.abortsProbe()) return found
+                if (ElmParser.decode(signal, reply) != null) signal.pid?.let(found::add)
+            }
+        }
+        return found
+    }
+
+    private fun ElmReply.abortsProbe(): Boolean =
+        fault in setOf(
+            ElmFault.UNABLE_TO_CONNECT,
+            ElmFault.INIT_FAILED,
+            ElmFault.STOPPED,
+            ElmFault.BUS_ERROR,
+            ElmFault.CAN_ERROR,
+        )
+
     private suspend fun readBitmap(elm: ElmSession, first: Set<Int>, timeoutMs: Long): PidSupport {
         val supported = first.toMutableSet()
         for (page in 0x20..0xE0 step 0x20) {
@@ -190,6 +238,16 @@ internal object ElmInitialization {
         return PidSupport(supported)
     }
 
+    private val coreGaugePids = setOf(0x05, 0x0C, 0x0D)
+    private val primarySupplementalSignals = listOf(Signal.RPM, Signal.ECT, Signal.SPEED)
+    private val extendedSupplementalSignals = listOf(
+        Signal.MAP,
+        Signal.IAT,
+        Signal.TPS,
+        Signal.LAMBDA_B1S1,
+        Signal.STFT,
+        Signal.LTFT,
+    )
     private val standardProtocol = Regex("A?[0-9A-C]")
     internal val legacyProtocolIds = setOf('1', '2', '3', '4', '5')
 }

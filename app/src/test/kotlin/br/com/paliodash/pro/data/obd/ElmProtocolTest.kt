@@ -426,6 +426,96 @@ class ElmProtocolTest {
         assertEquals("linha-150", lines.last())
     }
 
+    @Test
+    fun probesUnadvertisedCoreAndExtendedPidsWhenBitmapOnlyAdvertisesMil() = runBlocking {
+        val link = TestLink()
+        val init = async {
+            ElmInitialization.negotiate(
+                elm = ElmSession(link, commandGapMs = 0),
+                candidates = listOf(Protocol.KWP_FAST),
+                settlePause = {},
+                legacyProbe = true,
+            )
+        }
+        link.replyInitialization(timingCommand = "ATAT0")
+        link.expectAndReply("ATTP5", "OK")
+        link.expectAndReply("0100", "410080000000")
+        link.expectAndReply("ATDPN", "5")
+        link.expectAndReply("010C", "410C0C80")
+        link.expectAndReply("0105", "41057D")
+        link.expectAndReply("010D", "410D28")
+        link.expectAndReply("010B", "410B23")
+        link.expectAndReply("010F", "410F41")
+        link.expectAndReply("0111", "NO DATA")
+        link.expectAndReply("0114", "NO DATA")
+        link.expectAndReply("0106", "NO DATA")
+        link.expectAndReply("0107", "NO DATA")
+        val result = init.await()
+        assertEquals(Protocol.KWP_FAST, result.protocol)
+        assertTrue(result.support.accepts(Signal.MIL))
+        assertTrue(result.support.accepts(Signal.RPM))
+        assertTrue(result.support.accepts(Signal.ECT))
+        assertTrue(result.support.accepts(Signal.SPEED))
+        assertTrue(result.support.accepts(Signal.MAP))
+        assertTrue(result.support.accepts(Signal.IAT))
+        assertFalse(result.support.accepts(Signal.TPS))
+        assertNull(link.sent.tryReceive().getOrNull())
+    }
+
+    @Test
+    fun keepsMilSupportWhenObdBr1EcuRejectsUnadvertisedLivePids() = runBlocking {
+        val link = TestLink()
+        val init = async {
+            ElmInitialization.negotiate(
+                elm = ElmSession(link, commandGapMs = 0),
+                candidates = listOf(Protocol.KWP_FAST),
+                settlePause = {},
+                legacyProbe = true,
+            )
+        }
+        link.replyInitialization(timingCommand = "ATAT0")
+        link.expectAndReply("ATTP5", "OK")
+        link.expectAndReply("0100", "410080000000")
+        link.expectAndReply("ATDPN", "5")
+        link.expectAndReply("010C", "NO DATA")
+        link.expectAndReply("0105", "NO DATA")
+        link.expectAndReply("010D", "NO DATA")
+        val result = init.await()
+        assertEquals(Protocol.KWP_FAST, result.protocol)
+        assertTrue(result.support.accepts(Signal.MIL))
+        assertTrue(result.support.accepts(Signal.ADAPTER_VOLTAGE))
+        assertFalse(result.support.accepts(Signal.RPM))
+        assertNull(link.sent.tryReceive().getOrNull())
+    }
+
+    @Test
+    fun returnsNullWhenZeroBitmapHasNoRespondingSupplementalPids() = runBlocking {
+        val link = TestLink()
+        val init = async {
+            ElmInitialization.negotiate(
+                elm = ElmSession(link, commandGapMs = 0),
+                candidates = listOf(Protocol.KWP_FAST, Protocol.KWP_5BAUD),
+                settlePause = {},
+                legacyProbe = true,
+            )
+        }
+        link.replyInitialization(timingCommand = "ATAT0")
+        link.expectAndReply("ATTP5", "OK")
+        link.expectAndReply("0100", "410000000000")
+        link.expectAndReply("ATDPN", "5")
+        link.expectAndReply("010C", "NO DATA")
+        link.expectAndReply("0105", "NO DATA")
+        link.expectAndReply("010D", "NO DATA")
+        link.expectAndReply("ATPC", "OK")
+        link.expectAndReply("ATTP4", "OK")
+        link.expectAndReply("0100", "410008100000")
+        link.expectAndReply("ATDPN", "4")
+        val result = init.await()
+        assertEquals(Protocol.KWP_5BAUD, result.protocol)
+        assertTrue(result.support.accepts(Signal.ECT))
+        assertTrue(result.support.accepts(Signal.RPM))
+    }
+
     private class TestLink : ElmLink {
         override val kind = BluetoothKind.BLE
         val sent = Channel<String>(Channel.UNLIMITED)

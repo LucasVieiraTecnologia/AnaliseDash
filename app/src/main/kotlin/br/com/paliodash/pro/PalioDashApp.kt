@@ -106,7 +106,13 @@ internal class MonitorContainer @Inject constructor(@param:ApplicationContext pr
         },
         health = {
             val sample = computer.state.value
-            sample.health.forMirror(telemetry.state.value.stage, SystemClock.elapsedRealtime() - sample.refreshedAtMs, allowSimulation = true)
+            val base = sample.health.forMirror(telemetry.state.value.stage, SystemClock.elapsedRealtime() - sample.refreshedAtMs, allowSimulation = true)
+            val gpsKmh = (context.applicationContext as? PalioDashApp)?.radar?.state?.value?.gpsSpeedKmh
+            if (base.obdAvailable == true && !base.simulation && base.speed == null && gpsKmh != null && gpsKmh >= 0) {
+                base.copy(speed = br.com.paliodash.pro.domain.HealthReading(gpsKmh.toDouble(), 0, "GPS Galaxy"))
+            } else {
+                base
+            }
         },
     )
     private val mutableSettings = MutableStateFlow(loadSettings())

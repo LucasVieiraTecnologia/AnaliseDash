@@ -46,6 +46,7 @@ data class Telemetry(
 internal data class DiagnosticSnapshot(
     val advertisedPids: Set<Int> = emptySet(),
     val rawPids: Map<Int, String> = emptyMap(),
+    val supportedPids: Set<Int> = advertisedPids,
 )
 
 enum class BluetoothKind(val label: String) { BLE("BLE"), SPP("Bluetooth Clássico (SPP)") }

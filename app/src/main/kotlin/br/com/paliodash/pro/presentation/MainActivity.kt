@@ -440,6 +440,14 @@ private fun ConnectionScreen(
                             }
                             if (canDrive && visibleHealth.level !in listOf(HealthLevel.CRITICAL, HealthLevel.ATTENTION)) HealthLine(visibleHealth)
                             InstrumentsPanel(instrumentData, false, compact, face = face)
+                            if ((status.stage == Stage.LIVE || remoteHealth != null) && !visibleHealth.simulation && instrumentData.speed == null && !radar.enabled) {
+                                OutlinedButton(
+                                    onClick = { toggleRadar(true) },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                ) {
+                                    Text("Ativar velocímetro por GPS")
+                                }
+                            }
                             StylePicker(face) { selected ->
                                 face = selected
                                 preferences.edit().putString("face", selected.name).apply()
@@ -529,7 +537,15 @@ private fun ConnectionScreen(
                                 }
                             }
                             if (status.stage == Stage.LIVE || remoteHealth != null) {
-                                SignalSummary(visibleHealth)
+                                SignalSummary(visibleHealth, radar.gpsSpeedKmh)
+                                if (!visibleHealth.simulation && instrumentData.speed == null && !radar.enabled) {
+                                    OutlinedButton(
+                                        onClick = { toggleRadar(true) },
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                    ) {
+                                        Text("Ativar velocímetro por GPS")
+                                    }
+                                }
                                 Button(onClick = { navigate(Destination.DASHBOARD) }, modifier = actionModifier()) {
                                     Text("Voltar ao painel")
                                 }
