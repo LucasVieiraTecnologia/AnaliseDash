@@ -132,6 +132,73 @@ class LiveObdTest {
         assertTrue(link.closed)
     }
 
+    @Test fun staysLiveBeyond60SecondsOnPalioObdBr1WithOnlyMilAndAdapterVoltage() = runBlocking {
+        val events = mutableListOf<String>()
+        val link = ScriptedLink(
+            events,
+            mapOf(
+                "0100" to "410080000000",
+                "ATDPN" to "5",
+                "010C" to "NO DATA",
+                "0105" to "NO DATA",
+                "010D" to "NO DATA",
+                "0101" to "410100076100",
+                "ATRV" to "14.0V",
+                "0900" to "NO DATA",
+                "0902" to "NO DATA",
+                "0904" to "NO DATA",
+                "03" to "4300",
+                "07" to "4700",
+            ),
+        )
+        var time = 0L
+        var lastReadiness: String? = null
+        var lastPending: Set<String>? = null
+        var lastConfirmed: Set<String>? = null
+        var lastVoltage: Double? = null
+        val connector = object : ElmConnector {
+            override fun options(target: AdapterTarget) = listOf(BluetoothKind.BLE)
+            override suspend fun open(target: AdapterTarget, kind: BluetoothKind): ElmLink = link
+        }
+        val scanner = LiveObd(connector, nowMs = { time }, pause = { time += it })
+        val stopped = runCatching {
+            withTimeout(35_000) {
+                scanner.run(
+                    target = AdapterTarget("IOS-Vlink", bleAddress = "00:00:00:00:00:01"),
+                    state = { events += "stage:${it.stage.name}" },
+                    telemetry = {
+                        lastVoltage = it.readings[Signal.ADAPTER_VOLTAGE]?.value
+                        if (time >= 65_000L) throw TestFinished()
+                    },
+                    codes = { lastConfirmed = it },
+                    requestedPid = { null },
+                    diagnostics = {},
+                    hooks = ProObdHooks(
+                        identity = {},
+                        evidence = { ev ->
+                            if (ev.readiness != null) lastReadiness = ev.readiness
+                            if (ev.pending != null) lastPending = ev.pending
+                        },
+                    ),
+                    preferLegacyFirst = { true },
+                )
+            }
+        }.exceptionOrNull()
+
+        assertTrue("Expected TestFinished but got $stopped", stopped is TestFinished)
+        assertEquals(1, events.count { it == "stage:LIVE" })
+        assertEquals(0, events.count { it == "stage:RETRY" })
+        assertTrue("send:ATTP4" !in events)
+        assertTrue("send:ATTP6" !in events)
+        assertTrue(events.indexOf("send:0101") in 0 until events.indexOf("send:ATRV"))
+        assertTrue(events.count { it == "send:0101" } >= 10)
+        assertEquals(emptySet<String>(), lastConfirmed)
+        assertEquals(emptySet<String>(), lastPending)
+        assertEquals("6 de 6 concluídos", lastReadiness)
+        assertEquals(14.0, lastVoltage ?: Double.NaN, 0.001)
+        assertTrue(link.closed)
+    }
+
     private suspend fun runScanner(
         events: MutableList<String>,
         links: List<ScriptedLink>,

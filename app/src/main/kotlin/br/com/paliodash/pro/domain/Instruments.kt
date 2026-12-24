@@ -6,8 +6,10 @@ internal data class Instruments(
 
 internal fun VehicleHealth.instruments(gpsKmh: Int?): Instruments {
     fun HealthReading?.valid() = this?.value?.takeIf { it.isFinite() }
-    val ecu = speed.valid()?.takeIf { it >= 0 }?.toInt()
-    val fallback = gpsKmh?.takeIf { !simulation && ecu == null && it >= 0 }
+    val speedFromMirroredGps = speed?.source?.startsWith("GPS") == true
+    val ecu = speed.valid()?.takeIf { it >= 0 && !speedFromMirroredGps }?.toInt()
+    val mirroredGps = speed.valid()?.takeIf { it >= 0 && speedFromMirroredGps && !simulation }?.toInt()
+    val fallback = mirroredGps ?: gpsKmh?.takeIf { !simulation && ecu == null && it >= 0 }
     return Instruments(ecu ?: fallback, fallback != null, rpm.valid()?.toInt(),
         temperature.valid()?.toInt(), voltage.valid())
 }

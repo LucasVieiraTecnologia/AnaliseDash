@@ -50,4 +50,18 @@ class InstrumentsTest {
         assertEquals(GaugeTone.NORMAL, voltageTone(14.8, 850))
         assertEquals(GaugeTone.CRITICAL, voltageTone(14.9, 0))
     }
+
+    @Test fun mirroredGpsSpeedUsesGpsFlagWithoutOverridingEcuZero() {
+        val mirrored = VehicleHealth(speed = HealthReading(54.0, 0, "GPS Galaxy")).instruments(null)
+        assertEquals(54, mirrored.speed)
+        assertTrue(mirrored.gps)
+
+        val demoMirrored = VehicleHealth(simulation = true, speed = HealthReading(54.0, 0, "GPS Galaxy")).instruments(null)
+        assertNull(demoMirrored.speed)
+        assertFalse(demoMirrored.gps)
+
+        val ecuStopped = VehicleHealth(speed = HealthReading(0.0, 0, "ECU")).instruments(54)
+        assertEquals(0, ecuStopped.speed)
+        assertFalse(ecuStopped.gps)
+    }
 }

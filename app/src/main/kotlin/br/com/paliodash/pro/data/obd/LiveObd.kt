@@ -253,12 +253,12 @@ internal class LiveObd(
     ) {
         val support = setup.support
         val legacyBus = setup.isLegacyBus
-        if (legacyBus) {
+        if (legacyBus && !legacyProbe) {
             val timing = elm.command("ATAT0", 1_500)
             if (!timing.isOk && timing.fault != ElmFault.UNKNOWN_COMMAND && timing.vehicleLinkInterrupted) {
                 throw IOException("A ECU perdeu a comunicação ao ajustar o tempo K-Line.")
             }
-        } else if (legacyProbe) {
+        } else if (legacyProbe && !legacyBus) {
             val timing = elm.command("ATAT1", 1_500)
             if (!timing.isOk && timing.fault != ElmFault.UNKNOWN_COMMAND && timing.vehicleLinkInterrupted) {
                 throw IOException("A ECU perdeu a comunicação ao restaurar o tempo CAN.")
@@ -267,13 +267,17 @@ internal class LiveObd(
         val pidTimeoutMs = if (legacyBus) 5_500L else 2_500L
         val silenceLimitMs = if (legacyBus) 25_000L else 15_000L
         val signals = Signal.entries.filter(support::accepts)
-        if (signals.none { it.pid != null }) throw IOException("A ECU não anuncia nenhum dos PIDs monitorados.")
+        val ecuSignals = signals.filter { it.pid != null }
+        if (ecuSignals.isEmpty()) throw IOException("A ECU não anuncia nenhum dos PIDs monitorados.")
+        val immediateEcu = if (ecuSignals.any { it in INITIAL_FAST_SIGNALS }) null else ecuSignals.first()
+        val keepaliveSignal = ecuSignals.minBy { it.intervalMs }.takeIf { it.intervalMs > KWP_KEEPALIVE_INTERVAL_MS }
         val readings = mutableMapOf<Signal, Reading>()
         val misses = mutableMapOf<Signal, Int>()
         val startedAt = nowMs()
         val deadline = signals.associateWithTo(mutableMapOf()) { signal ->
             startedAt + when (signal) {
                 Signal.ECT -> 0L
+                immediateEcu -> 0L
                 Signal.RPM -> 250L
                 Signal.SPEED -> 500L
                 Signal.MAP -> 750L
@@ -284,8 +288,8 @@ internal class LiveObd(
         var lastEcuResponse = startedAt
         var opened = false
         var identification = pro.hooks.identity?.let { VehicleIdentification(setup.protocolId, legacyBus = legacyBus) }
-        var nextConfirmed = startedAt + 8_000
-        var nextPending = startedAt + 18_000
+        var nextConfirmed = startedAt + if (keepaliveSignal != null) 2_500L else 8_000L
+        var nextPending = startedAt + if (keepaliveSignal != null) 6_000L else 18_000L
         var nextDiagnosticAt = startedAt
         var evidence = ObdEvidence()
         var inspection: Inspection? = null
@@ -294,7 +298,7 @@ internal class LiveObd(
         val advertised = support.advertised
         val raw = mutableMapOf<Int, String>()
         var nextExtraAt = startedAt + 2_000
-        diagnostics(DiagnosticSnapshot(advertised))
+        diagnostics(DiagnosticSnapshot(advertised, supportedPids = support.supported))
         while (true) {
             currentCoroutineContext().ensureActive()
             val earliest = signals.minBy { deadline.getValue(it) }
@@ -331,8 +335,9 @@ internal class LiveObd(
                 if (!opened) throw NoInitialPidReadingsException(setup.protocol)
                 throw IOException("A ECU interrompeu as leituras; aguardando a ignição ou o adaptador.")
             }
-            val cooldown = if (signal !in PRIORITY && (misses[signal] ?: 0) >= 2) 15_000L else 0L
-            deadline[signal] = now + maxOf(signal.intervalMs, cooldown)
+            val baseInterval = if (signal == keepaliveSignal) KWP_KEEPALIVE_INTERVAL_MS else signal.intervalMs
+            val cooldown = if (signal !in PRIORITY && signal != keepaliveSignal && (misses[signal] ?: 0) >= 2) 15_000L else 0L
+            deadline[signal] = now + maxOf(baseInterval, cooldown)
             val fresh = readings.filter { (key, reading) -> now - reading.observedAtMs <= key.maxAgeMs }
             if (!opened) continue
             publish(Telemetry(fresh))
@@ -393,7 +398,7 @@ internal class LiveObd(
                 val frames = ElmParser.mode01Frames(reply, requested)
                 raw[requested] = if (frames.isEmpty()) "Sem resposta válida no momento"
                 else frames.distinct().joinToString(" / ") { it.chunked(2).joinToString(" ") }
-                diagnostics(DiagnosticSnapshot(advertised, raw.toMap()))
+                diagnostics(DiagnosticSnapshot(advertised, raw.toMap(), supportedPids = support.supported))
                 nextExtraAt = nowMs() + 5_000
             }
         }
@@ -412,6 +417,8 @@ internal class LiveObd(
         const val MAX_RETRIES = 3
         const val MAX_PROTOCOL_REOPENS = 12
         const val NO_CODE_RESPONSE_DELAY = 300_000L
+        const val KWP_KEEPALIVE_INTERVAL_MS = 3_500L
+        val INITIAL_FAST_SIGNALS = setOf(Signal.ECT, Signal.RPM, Signal.SPEED, Signal.MAP)
         val PRIORITY = setOf(Signal.ECT, Signal.RPM, Signal.SPEED)
     }
 }

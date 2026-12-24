@@ -331,7 +331,7 @@ internal class TripMonitor(
             val fuelKey = if (config.fuel == "BLEND") "BLEND-${config.ethanolPercent}" else config.fuel
             val trend = if (realId == comparisonId) historyNotice(observations, fuelKey) else null
             val health = evaluateHealth(input, now, driving, evidence.value, rules.heat, previousTemperature,
-                rules.chargingAlert, trend)
+                rules.chargingAlert, trend, supportedPids = repository.diagnostic.value.supportedPids)
             if (realId != null) (active?.healthHistory ?: pendingHistory).collect(now, health, data, driving)
             val limited = health.coverage != null || !realLive && !isDemo
             val newNotice = when {

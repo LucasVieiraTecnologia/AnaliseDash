@@ -64,8 +64,21 @@ class VehicleHealthTest {
         assertNull(historyNotice(recent + baseline, "GASOLINE"))
     }
 
+    @Test fun obdBr1MinimalReportsAccurateCoverageAndNotWaitingForTemperature() {
+        val health = evaluate(
+            now = 1_000,
+            readings = mapOf(Signal.MIL to Reading(0.0, 1_000), Signal.ADAPTER_VOLTAGE to Reading(14.0, 1_000)),
+            heat = Heat.NORMAL,
+            supportedPids = setOf(0x01),
+        )
+        assertEquals(HealthLevel.LIMITED, health.level)
+        assertTrue(health.coverage!!.contains("OBDBr-1 K-Line ativo"))
+        assertFalse(health.coverage!!.contains("Aguardando temperatura da ECU"))
+    }
+
     private fun evaluate(now: Long, readings: Map<Signal, Reading>, heat: Heat,
-        previous: Reading? = null, evidence: ObdEvidence = ObdEvidence()) =
+        previous: Reading? = null, evidence: ObdEvidence = ObdEvidence(),
+        supportedPids: Set<Int> = emptySet()) =
         evaluateHealth(MonitorState(stage = Stage.LIVE, telemetry = Telemetry(readings)), now,
-            DrivingContext(), evidence, heat, previous, null, null)
+            DrivingContext(), evidence, heat, previous, null, null, supportedPids)
 }

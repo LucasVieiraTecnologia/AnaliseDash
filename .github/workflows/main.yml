@@ -52,17 +52,17 @@ jobs:
         run: |
           ./gradlew :app:testDebugUnitTest :app:assembleRelease --no-daemon --stacktrace
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk dist/DadoInteligenteDash-0.9.4.apk
+          cp app/build/outputs/apk/release/app-release.apk dist/DadoInteligenteDash-0.9.5.apk
 
       - name: Build parallel preview Release APK
         run: |
           ./gradlew -PparallelPackage=true :app:assembleRelease --no-daemon --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk dist/DadoInteligenteDash-0.9.4-preview.apk
+          cp app/build/outputs/apk/release/app-release.apk dist/DadoInteligenteDash-0.9.5-preview.apk
 
       - name: Build clean-install Release APK (.car)
         run: |
           ./gradlew -PcleanInstallPackage=true :app:assembleRelease --no-daemon --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk dist/DadoInteligenteDash-0.9.4-instalacao-limpa.apk
+          cp app/build/outputs/apk/release/app-release.apk dist/DadoInteligenteDash-0.9.5-instalacao-limpa.apk
 
       - name: Verify APK signing fingerprint
         run: |
@@ -74,18 +74,18 @@ jobs:
       - name: Upload APKs
         uses: actions/upload-artifact@v7
         with:
-          name: DadoInteligenteDash-0.9.4-APKs
+          name: DadoInteligenteDash-0.9.5-APKs
           path: dist/*.apk
 
-      - name: Publish GitHub Release v0.9.4
+      - name: Publish GitHub Release v0.9.5
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v0.9.4 >/dev/null 2>&1; then
-            gh release upload v0.9.4 dist/*.apk --clobber
+          if gh release view v0.9.5 >/dev/null 2>&1; then
+            gh release upload v0.9.5 dist/*.apk --clobber
           else
-            gh release create v0.9.4 dist/*.apk \
-              --title "Dado Inteligente Dash 0.9.4 — Retry K-Line, ATAT0 no probe e log ELM de 120 linhas" \
-              --notes "APKs Release assinados (v0.9.4 · build 27). Aumenta o log ELM para 120 linhas com marcadores de tentativa/reopen, usa ATAT0 durante o probe legado (restaurando ATAT1 se CAN vencer), adiciona retry com timeout maior nos protocolos K-Line (12s KWP rápido, 20s KWP 5-baud e ISO 9141) e eleva MAX_PROTOCOL_REOPENS para 12."
+            gh release create v0.9.5 dist/*.apk \
+              --title "Dado Inteligente Dash 0.9.5 — Conexão K-Line OBDBr-1 do Palio 2010 + Velocímetro GPS e Espelho Multi-Rede" \
+              --notes "APKs Release assinados (v0.9.5 · build 28). Sonda PIDs diretos (010C/0105/010D e estendidos) mesmo quando omitidos no bitmap 0100 (410080000000 OBDBr-1), envia 0101 imediatamente e a cada 3,5s como keepalive KWP2000 (corrigindo a queda após 25s no Palio 2010), antecipa leitura de falhas 03/07, exibe velocímetro por GPS em 1 toque e espelha GPS para a multimídia em Wi-Fi/Hotspot/USB sem cair ao trocar de rede."
           fi

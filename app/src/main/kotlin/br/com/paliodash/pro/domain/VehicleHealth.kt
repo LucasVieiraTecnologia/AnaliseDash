@@ -33,6 +33,7 @@ internal data class VehicleHealth(
 internal fun evaluateHealth(
     state: MonitorState, now: Long, driving: DrivingContext, evidence: ObdEvidence,
     heat: Heat, previousTemperature: Reading?, chargingAlert: String?, trend: String?,
+    supportedPids: Set<Int> = emptySet(),
 ): VehicleHealth {
     val simulation = state.stage == Stage.SIMULATION
     if (state.stage != Stage.LIVE && !simulation) {
@@ -59,14 +60,22 @@ internal fun evaluateHealth(
     val ect = reading(Signal.ECT)
     val rpm = reading(Signal.RPM)
     val voltage = reading(Signal.ECU_VOLTAGE) ?: reading(Signal.ADAPTER_VOLTAGE)
+    val knownSupport = supportedPids.isNotEmpty()
+    val ectSupported = !knownSupport || (Signal.ECT.pid?.let { it in supportedPids } == true)
+    val rpmSupported = !knownSupport || (Signal.RPM.pid?.let { it in supportedPids } == true)
+    val obdBr1Minimal = knownSupport && !ectSupported && !rpmSupported
     val coverage = when {
-        ect == null && previousTemperature != null -> {
+        obdBr1Minimal && voltage == null -> "Aguardando tensão do adaptador"
+        obdBr1Minimal -> "OBDBr-1 K-Line ativo · injeção, falhas e tensão monitorados (RPM/temp fora do OBD-II padrão desta ECU)"
+        ectSupported && ect == null && previousTemperature != null -> {
             val age = (now - previousTemperature.observedAtMs).coerceAtLeast(0) / 1_000
             "Temperatura sem leitura · último valor ${previousTemperature.value.toInt()} °C há ${age} s"
         }
-        ect == null -> "Aguardando temperatura da ECU"
-        rpm == null -> "Rotação indisponível"
+        ectSupported && ect == null -> "Aguardando temperatura da ECU"
+        rpmSupported && rpm == null -> "Rotação indisponível"
         voltage == null -> "Tensão indisponível"
+        !ectSupported -> "Rotação e tensão ativas · temperatura fora do OBD-II padrão desta ECU"
+        !rpmSupported -> "Temperatura e tensão ativas · rotação fora do OBD-II padrão desta ECU"
         else -> null
     }
     val speed = reading(Signal.SPEED)
@@ -91,7 +100,10 @@ internal fun evaluateHealth(
         data.freshValue(Signal.MIL, now) == 1.0 -> result(HealthLevel.ATTENTION, "Luz da injeção acesa segundo a ECU", "mil")
         !evidence.confirmed.isNullOrEmpty() -> result(HealthLevel.ATTENTION, "Códigos confirmados na ECU", "dtc/${evidence.confirmed.sorted().joinToString()}")
         !evidence.pending.isNullOrEmpty() -> result(HealthLevel.ATTENTION, "Códigos pendentes na ECU", "pending-dtc/${evidence.pending.sorted().joinToString()}")
-        coverage != null -> result(HealthLevel.LIMITED, "Leitura parcial dos sensores")
+        coverage != null -> result(
+            HealthLevel.LIMITED,
+            if (obdBr1Minimal) "OBDBr-1 conectado · injeção e tensão monitoradas" else "Leitura parcial dos sensores",
+        )
         rpm?.value == 0.0 -> result(HealthLevel.LIMITED, "Motor desligado · aguardando partida")
         driving.phase == EnginePhase.CRANKING -> result(HealthLevel.LIMITED, "Partida em andamento")
         ect != null && ect.value < 80 -> result(HealthLevel.WARMING, "Motor em aquecimento")

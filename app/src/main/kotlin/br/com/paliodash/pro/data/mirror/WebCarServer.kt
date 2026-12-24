@@ -81,6 +81,7 @@ internal class WebCarServer(
     }
 
     private fun handle(socket: Socket) {
+        if (!socket.inetAddress.isSiteLocalAddress && !socket.inetAddress.isLoopbackAddress) return
         socket.soTimeout = 1_500
         val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.ISO_8859_1))
         val requestLine = reader.readLine()?.trim().orEmpty()
